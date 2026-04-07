@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -281,7 +283,6 @@ func (p *MCPConnectionPool) createMCPClient(ctx context.Context, serverName stri
 
 // createStdioClient creates a STDIO client
 func (p *MCPConnectionPool) createStdioClient(ctx context.Context, serverConfig config.MCPServerConfig) (client.MCPClient, error) {
-	var env []string
 	var command string
 	var args []string
 
@@ -294,13 +295,7 @@ func (p *MCPConnectionPool) createStdioClient(ctx context.Context, serverConfig 
 		}
 	}
 
-	if serverConfig.Environment != nil {
-		for k, v := range serverConfig.Environment {
-			env = append(env, fmt.Sprintf("%s=%s", k, v))
-		}
-	}
-
-	stdioTransport := transport.NewStdio(command, env, args...)
+	stdioTransport := transport.NewStdio(command, mergedEnvironment(os.Environ(), serverConfig.Environment), args...)
 	stdioClient := client.NewClient(stdioTransport)
 
 	if err := stdioTransport.Start(ctx); err != nil {
@@ -309,6 +304,41 @@ func (p *MCPConnectionPool) createStdioClient(ctx context.Context, serverConfig 
 
 	time.Sleep(100 * time.Millisecond)
 	return stdioClient, nil
+}
+
+func mergedEnvironment(baseEnv []string, overrides map[string]string) []string {
+	if len(baseEnv) == 0 && len(overrides) == 0 {
+		return nil
+	}
+
+	merged := make(map[string]string, len(baseEnv)+len(overrides))
+	for _, entry := range baseEnv {
+		key, value, found := strings.Cut(entry, "=")
+		if !found || key == "" {
+			continue
+		}
+		merged[key] = value
+	}
+
+	for key, value := range overrides {
+		if key == "" {
+			continue
+		}
+		merged[key] = value
+	}
+
+	keys := make([]string, 0, len(merged))
+	for key := range merged {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	env := make([]string, 0, len(keys))
+	for _, key := range keys {
+		env = append(env, fmt.Sprintf("%s=%s", key, merged[key]))
+	}
+
+	return env
 }
 
 // createSSEClient creates an SSE client
