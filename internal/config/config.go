@@ -352,6 +352,14 @@ func createDefaultConfig(homeDir string) error {
 #     type: "builtin"
 #     name: "fetch"
 #   
+#   # Sub-agent server for isolated nested MCPHost runs
+#   subagent:
+#     type: "builtin"
+#     name: "subagent"
+#     options:
+#       prompt_file: "./prompts/subagent.md"
+#       max_steps: 8
+#   
 #   # Remote MCP servers - connect via StreamableHTTP transport
 #   # Optional 'headers' field can be used for authentication and custom headers
 #   websearch:

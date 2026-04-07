@@ -72,7 +72,7 @@ Currently supports:
 - **OAuth authentication** support for Anthropic (alternative to API keys)
 - **Hooks system** for custom integrations and security policies
 - **Environment variable substitution** in configs and scripts
-- **Builtin servers** for common functionality (filesystem, bash, todo, http)
+- **Builtin servers** for common functionality (filesystem, bash, todo, fetch, http, subagent)
 
 ## Requirements 📋
 
@@ -326,9 +326,16 @@ Each builtin server entry requires:
   - No configuration options required
 - `todo`: Manage ephemeral todo lists for task tracking during sessions
   - No configuration options required (todos are stored in memory and reset on restart)
+- `fetch`: Fetch web content and return it as text, markdown, or HTML
+  - No configuration options required
 - `http`: Fetch web content and convert to text, markdown, or HTML formats
   - Tools: `fetch` (fetch and convert web content), `fetch_summarize` (fetch and summarize web content using AI), `fetch_extract` (fetch and extract specific data using AI), `fetch_filtered_json` (fetch JSON and filter using gjson path syntax)
   - No configuration options required
+- `subagent`: Run a nested MCPHost sub-agent with a fresh prompt context
+  - `prompt_file`: Optional markdown file path used as the default sub-agent preprompt
+  - `system_prompt`: Optional inline system prompt text prepended before the prompt file
+  - `max_steps`: Optional default max step limit for sub-agent runs
+  - Tool: `run` (defaults to `success`/`failure`; set `include_response=true` or `output_instructions` to return the sub-agent output)
 
 #### Builtin Server Examples
 
@@ -353,6 +360,14 @@ Each builtin server entry requires:
     "web-fetcher": {
       "type": "builtin",
       "name": "http"
+    },
+    "worker-agent": {
+      "type": "builtin",
+      "name": "subagent",
+      "options": {
+        "prompt_file": "./prompts/subagent.md",
+        "max_steps": 8
+      }
     }
   }
 }

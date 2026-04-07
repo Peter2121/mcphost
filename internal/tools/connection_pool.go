@@ -63,6 +63,7 @@ type MCPConnection struct {
 type MCPConnectionPool struct {
 	connections map[string]*MCPConnection
 	config      *ConnectionPoolConfig
+	hostConfig  *config.Config
 	mu          sync.RWMutex
 	model       fantasy.LanguageModel
 	ctx         context.Context
@@ -76,7 +77,7 @@ type MCPConnectionPool struct {
 // goroutine for periodic health checks that runs until Close is called.
 // The model parameter is used for MCP servers that require sampling support.
 // Thread-safe for concurrent use immediately after creation.
-func NewMCPConnectionPool(config *ConnectionPoolConfig, model fantasy.LanguageModel, debug bool) *MCPConnectionPool {
+func NewMCPConnectionPool(config *ConnectionPoolConfig, model fantasy.LanguageModel, hostConfig *config.Config, debug bool) *MCPConnectionPool {
 	if config == nil {
 		config = DefaultConnectionPoolConfig()
 	}
@@ -85,6 +86,7 @@ func NewMCPConnectionPool(config *ConnectionPoolConfig, model fantasy.LanguageMo
 	pool := &MCPConnectionPool{
 		connections: make(map[string]*MCPConnection),
 		config:      config,
+		hostConfig:  hostConfig,
 		model:       model,
 		ctx:         ctx,
 		cancel:      cancel,
@@ -375,7 +377,7 @@ func (p *MCPConnectionPool) createStreamableClient(ctx context.Context, serverCo
 func (p *MCPConnectionPool) createBuiltinClient(ctx context.Context, serverName string, serverConfig config.MCPServerConfig) (client.MCPClient, error) {
 	registry := builtin.NewRegistry()
 
-	builtinServer, err := registry.CreateServer(serverConfig.Name, serverConfig.Options, p.model)
+	builtinServer, err := registry.CreateServer(serverConfig.Name, serverConfig.Options, p.model, p.hostConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create builtin server: %v", err)
 	}

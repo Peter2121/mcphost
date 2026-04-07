@@ -7,6 +7,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/mark3labs/mcp-filesystem-server/filesystemserver"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcphost/internal/config"
 )
 
 // BuiltinServerWrapper wraps an external MCP server for builtin use, providing
@@ -32,7 +33,7 @@ func (w *BuiltinServerWrapper) GetServer() *server.MCPServer {
 // It provides a centralized registry for creating instances of builtin MCP servers
 // with their respective configurations.
 type Registry struct {
-	servers map[string]func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error)
+	servers map[string]func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error)
 }
 
 // NewRegistry creates a new builtin server registry with all available builtin
@@ -40,7 +41,7 @@ type Registry struct {
 // and HTTP servers.
 func NewRegistry() *Registry {
 	r := &Registry{
-		servers: make(map[string]func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error)),
+		servers: make(map[string]func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error)),
 	}
 
 	r.registerFilesystemServer()
@@ -48,6 +49,7 @@ func NewRegistry() *Registry {
 	r.registerTodoServer()
 	r.registerFetchServer()
 	r.registerHTTPServer()
+	r.registerSubAgentServer()
 
 	return r
 }
@@ -56,13 +58,13 @@ func NewRegistry() *Registry {
 // parameter provides server-specific configuration, and the model parameter provides
 // an optional LLM for AI-powered features. Returns an error if the server name
 // is unknown or if creation fails.
-func (r *Registry) CreateServer(name string, options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error) {
+func (r *Registry) CreateServer(name string, options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
 	factory, exists := r.servers[name]
 	if !exists {
 		return nil, fmt.Errorf("unknown builtin server: %s", name)
 	}
 
-	return factory(options, model)
+	return factory(options, model, cfg)
 }
 
 // ListServers returns a list of all available builtin server names.
@@ -76,7 +78,7 @@ func (r *Registry) ListServers() []string {
 
 // registerFilesystemServer registers the filesystem server
 func (r *Registry) registerFilesystemServer() {
-	r.servers["fs"] = func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error) {
+	r.servers["fs"] = func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
 		var allowedDirs []string
 		if dirs, ok := options["allowed_directories"]; ok {
 			switch v := dirs.(type) {
@@ -115,7 +117,7 @@ func (r *Registry) registerFilesystemServer() {
 
 // registerBashServer registers the bash server
 func (r *Registry) registerBashServer() {
-	r.servers["bash"] = func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error) {
+	r.servers["bash"] = func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
 		server, err := NewBashServer()
 		if err != nil {
 			return nil, fmt.Errorf("failed to create bash server: %v", err)
@@ -127,7 +129,7 @@ func (r *Registry) registerBashServer() {
 
 // registerTodoServer registers the todo server
 func (r *Registry) registerTodoServer() {
-	r.servers["todo"] = func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error) {
+	r.servers["todo"] = func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
 		server, err := NewTodoServer()
 		if err != nil {
 			return nil, fmt.Errorf("failed to create todo server: %v", err)
@@ -139,7 +141,7 @@ func (r *Registry) registerTodoServer() {
 
 // registerFetchServer registers the fetch server
 func (r *Registry) registerFetchServer() {
-	r.servers["fetch"] = func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error) {
+	r.servers["fetch"] = func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
 		server, err := NewFetchServer()
 		if err != nil {
 			return nil, fmt.Errorf("failed to create fetch server: %v", err)
@@ -151,10 +153,22 @@ func (r *Registry) registerFetchServer() {
 
 // registerHTTPServer registers the HTTP server
 func (r *Registry) registerHTTPServer() {
-	r.servers["http"] = func(options map[string]any, model fantasy.LanguageModel) (*BuiltinServerWrapper, error) {
+	r.servers["http"] = func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
 		server, err := NewHTTPServer(model)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create HTTP server: %v", err)
+		}
+
+		return &BuiltinServerWrapper{server: server}, nil
+	}
+}
+
+// registerSubAgentServer registers the subagent server
+func (r *Registry) registerSubAgentServer() {
+	r.servers["subagent"] = func(options map[string]any, model fantasy.LanguageModel, cfg *config.Config) (*BuiltinServerWrapper, error) {
+		server, err := NewSubAgentServer(options, model, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create subagent server: %v", err)
 		}
 
 		return &BuiltinServerWrapper{server: server}, nil

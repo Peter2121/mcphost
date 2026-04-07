@@ -34,7 +34,7 @@ func TestHTTPServerRegistry(t *testing.T) {
 	}
 
 	// Test creating HTTP server through registry
-	wrapper, err := registry.CreateServer("http", map[string]any{}, nil)
+	wrapper, err := registry.CreateServer("http", map[string]any{}, nil, nil)
 	if err != nil {
 		t.Fatalf("Failed to create HTTP server through registry: %v", err)
 	}
