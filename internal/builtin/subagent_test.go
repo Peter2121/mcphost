@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -192,6 +193,125 @@ func TestSubAgentRunCanReturnRequestedOutput(t *testing.T) {
 	}
 }
 
+func TestSubAgentRunLoadsPromptDirectory(t *testing.T) {
+	t.Parallel()
+
+	promptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(promptDir, "01-research.md"), []byte("Research rules"), 0644); err != nil {
+		t.Fatalf("Failed to write research prompt: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(promptDir, "nested"), 0755); err != nil {
+		t.Fatalf("Failed to create nested prompt directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(promptDir, "nested", "02-review.txt"), []byte("Review checklist"), 0644); err != nil {
+		t.Fatalf("Failed to write review prompt: %v", err)
+	}
+
+	var capturedConfig *config.Config
+	subAgent := &subAgentServer{
+		modelString: "stub/stub-model",
+		defaults: subAgentConfig{
+			PromptPath:   promptDir,
+			SystemPrompt: "Base guardrails",
+			MaxSteps:     defaultSubAgentMaxSteps,
+		},
+		hostConfig: &config.Config{Model: "stub/stub-model"},
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+			capturedConfig = cfg
+			return "ok", nil
+		},
+	}
+
+	request := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "run",
+			Arguments: map[string]any{
+				"task": "Inspect the workspace",
+			},
+		},
+	}
+
+	result, err := subAgent.executeRun(context.Background(), request)
+	if err != nil {
+		t.Fatalf("executeRun failed: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("Expected success result")
+	}
+	if capturedConfig == nil {
+		t.Fatal("Expected child config to be passed to runner")
+	}
+
+	for _, want := range []string{
+		"Base guardrails",
+		"Prompt file: 01-research.md",
+		"Research rules",
+		"Prompt file: nested/02-review.txt",
+		"Review checklist",
+	} {
+		if !strings.Contains(capturedConfig.SystemPrompt, want) {
+			t.Fatalf("Expected system prompt to contain %q, got %q", want, capturedConfig.SystemPrompt)
+		}
+	}
+
+	if strings.Index(capturedConfig.SystemPrompt, "01-research.md") > strings.Index(capturedConfig.SystemPrompt, "nested/02-review.txt") {
+		t.Fatalf("Expected prompt files to be loaded in sorted order, got %q", capturedConfig.SystemPrompt)
+	}
+}
+
+func TestSubAgentRunResolvesRelativePromptFileWithinPromptPath(t *testing.T) {
+	t.Parallel()
+
+	promptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(promptDir, "research.md"), []byte("Research rules"), 0644); err != nil {
+		t.Fatalf("Failed to write research prompt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(promptDir, "review.md"), []byte("Review checklist"), 0644); err != nil {
+		t.Fatalf("Failed to write review prompt: %v", err)
+	}
+
+	var capturedConfig *config.Config
+	subAgent := &subAgentServer{
+		modelString: "stub/stub-model",
+		defaults: subAgentConfig{
+			PromptPath: promptDir,
+			MaxSteps:   defaultSubAgentMaxSteps,
+		},
+		hostConfig: &config.Config{Model: "stub/stub-model"},
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+			capturedConfig = cfg
+			return "ok", nil
+		},
+	}
+
+	request := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "run",
+			Arguments: map[string]any{
+				"task":        "Inspect the workspace",
+				"prompt_file": "review.md",
+			},
+		},
+	}
+
+	result, err := subAgent.executeRun(context.Background(), request)
+	if err != nil {
+		t.Fatalf("executeRun failed: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("Expected success result")
+	}
+	if capturedConfig == nil {
+		t.Fatal("Expected child config to be passed to runner")
+	}
+	if !strings.Contains(capturedConfig.SystemPrompt, "Review checklist") {
+		t.Fatalf("Expected review prompt content, got %q", capturedConfig.SystemPrompt)
+	}
+	if strings.Contains(capturedConfig.SystemPrompt, "Research rules") {
+		t.Fatalf("Did not expect unrelated prompt content, got %q", capturedConfig.SystemPrompt)
+	}
+}
+
 func TestSubAgentRunReturnsFailureWithoutLeakingDetailsByDefault(t *testing.T) {
 	t.Parallel()
 
@@ -230,5 +350,23 @@ func TestSubAgentRunReturnsFailureWithoutLeakingDetailsByDefault(t *testing.T) {
 	}
 	if textContent.Text != "failure" {
 		t.Fatalf("Expected default failure marker, got %q", textContent.Text)
+	}
+}
+
+func TestParseSubAgentConfigAcceptsPromptPath(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := parseSubAgentConfig(map[string]any{
+		"prompt_path": "./prompts/subagents",
+		"max_steps":   4,
+	})
+	if err != nil {
+		t.Fatalf("Failed to parse subagent config: %v", err)
+	}
+	if cfg.PromptPath != "./prompts/subagents" {
+		t.Fatalf("Expected prompt_path to be parsed, got %q", cfg.PromptPath)
+	}
+	if cfg.MaxSteps != 4 {
+		t.Fatalf("Expected max_steps to be parsed, got %d", cfg.MaxSteps)
 	}
 }

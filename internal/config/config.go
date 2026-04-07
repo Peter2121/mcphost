@@ -357,7 +357,7 @@ func createDefaultConfig(homeDir string) error {
 #     type: "builtin"
 #     name: "subagent"
 #     options:
-#       prompt_file: "./prompts/subagent.md"
+#       prompt_path: "./prompts/subagents"
 #       max_steps: 8
 #   
 #   # Remote MCP servers - connect via StreamableHTTP transport
