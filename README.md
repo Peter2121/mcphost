@@ -367,6 +367,7 @@ Each builtin server entry requires:
 - `subagent`: Run a nested MCPHost sub-agent with a fresh prompt context
   - `prompt_file`: Optional prompt file path used as the default sub-agent preprompt
   - `prompt_path`: Optional prompt file or directory path used as the default sub-agent preprompt source; directories load all `*.md`, `*.markdown`, and `*.txt` files in sorted order
+  - Prompt files can include YAML frontmatter; frontmatter can override child config such as `model`, `mcpServers`, `max-steps`, and provider settings, while the markdown body still becomes part of the sub-agent system prompt
   - `system_prompt`: Optional inline system prompt text prepended before the prompt file
   - `max_steps`: Optional default max step limit for sub-agent runs
   - Tool: `run` (defaults to `success`/`failure`; set `include_response=true` or `output_instructions` to return the sub-agent output)

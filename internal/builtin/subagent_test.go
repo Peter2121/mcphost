@@ -404,6 +404,162 @@ func TestSubAgentRunResolvesRelativePromptFileWithinPromptPath(t *testing.T) {
 	}
 }
 
+func TestSubAgentRunAppliesPromptFrontmatterOverrides(t *testing.T) {
+	t.Parallel()
+
+	promptFile := filepath.Join(t.TempDir(), "subagent.md")
+	promptContent := `---
+model: "frontmatter/custom-model"
+max-steps: 7
+provider-url: "https://provider.example.test"
+mcpServers:
+  todo:
+    type: "builtin"
+    name: "todo"
+system-prompt: "Frontmatter guardrails"
+---
+# Child Prompt
+
+Use only the configured todo server.`
+	if err := os.WriteFile(promptFile, []byte(promptContent), 0644); err != nil {
+		t.Fatalf("Failed to write prompt file: %v", err)
+	}
+
+	var capturedConfig *config.Config
+	subAgent := &subAgentServer{
+		modelString: "stub/stub-model",
+		defaults: subAgentConfig{
+			PromptFile:   promptFile,
+			SystemPrompt: "Base guardrails",
+			MaxSteps:     4,
+		},
+		hostConfig: &config.Config{
+			Model:       "stub/stub-model",
+			ProviderURL: "https://base.example.test",
+			MCPServers: map[string]config.MCPServerConfig{
+				"fs":               {Type: "builtin", Name: "fs"},
+				"subagent-default": {Type: "builtin", Name: "subagent"},
+			},
+		},
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+			capturedConfig = cfg
+			return "ok", nil
+		},
+	}
+
+	request := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "run",
+			Arguments: map[string]any{
+				"task": "Inspect the workspace",
+			},
+		},
+	}
+
+	result, err := subAgent.executeRun(context.Background(), request)
+	if err != nil {
+		t.Fatalf("executeRun failed: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("Expected success result")
+	}
+	if capturedConfig == nil {
+		t.Fatal("Expected child config to be passed to runner")
+	}
+
+	if capturedConfig.Model != "frontmatter/custom-model" {
+		t.Fatalf("Expected frontmatter model override, got %q", capturedConfig.Model)
+	}
+	if capturedConfig.MaxSteps != 7 {
+		t.Fatalf("Expected frontmatter max-steps override, got %d", capturedConfig.MaxSteps)
+	}
+	if capturedConfig.ProviderURL != "https://provider.example.test" {
+		t.Fatalf("Expected frontmatter provider-url override, got %q", capturedConfig.ProviderURL)
+	}
+	for _, want := range []string{"Base guardrails", "Frontmatter guardrails", "# Child Prompt"} {
+		if !strings.Contains(capturedConfig.SystemPrompt, want) {
+			t.Fatalf("Expected system prompt to contain %q, got %q", want, capturedConfig.SystemPrompt)
+		}
+	}
+	if len(capturedConfig.MCPServers) != 1 {
+		t.Fatalf("Expected frontmatter MCP servers to replace inherited ones, got %#v", capturedConfig.MCPServers)
+	}
+	todoServer, exists := capturedConfig.MCPServers["todo"]
+	if !exists || todoServer.Name != "todo" {
+		t.Fatalf("Expected todo MCP server from frontmatter, got %#v", capturedConfig.MCPServers)
+	}
+	if _, exists := capturedConfig.MCPServers["subagent-default"]; exists {
+		t.Fatalf("Expected subagent server to be removed from child config, got %#v", capturedConfig.MCPServers)
+	}
+}
+
+func TestSubAgentRunAcceptsConfigOnlyPromptFilesInPromptPath(t *testing.T) {
+	t.Parallel()
+
+	promptDir := t.TempDir()
+	configOnlyPrompt := `---
+model: "frontmatter/config-only-model"
+mcpServers:
+  todo:
+    type: "builtin"
+    name: "todo"
+---`
+	if err := os.WriteFile(filepath.Join(promptDir, "01-config.md"), []byte(configOnlyPrompt), 0644); err != nil {
+		t.Fatalf("Failed to write config-only prompt file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(promptDir, "02-instructions.md"), []byte("Prompt instructions"), 0644); err != nil {
+		t.Fatalf("Failed to write instructions prompt file: %v", err)
+	}
+
+	var capturedConfig *config.Config
+	subAgent := &subAgentServer{
+		modelString: "stub/stub-model",
+		defaults: subAgentConfig{
+			PromptPath: promptDir,
+			MaxSteps:   defaultSubAgentMaxSteps,
+		},
+		hostConfig: &config.Config{
+			Model: "stub/stub-model",
+			MCPServers: map[string]config.MCPServerConfig{
+				"fs": {Type: "builtin", Name: "fs"},
+			},
+		},
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+			capturedConfig = cfg
+			return "ok", nil
+		},
+	}
+
+	request := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "run",
+			Arguments: map[string]any{
+				"task": "Inspect the workspace",
+			},
+		},
+	}
+
+	result, err := subAgent.executeRun(context.Background(), request)
+	if err != nil {
+		t.Fatalf("executeRun failed: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("Expected success result")
+	}
+	if capturedConfig == nil {
+		t.Fatal("Expected child config to be passed to runner")
+	}
+	if capturedConfig.Model != "frontmatter/config-only-model" {
+		t.Fatalf("Expected config-only prompt file to override model, got %q", capturedConfig.Model)
+	}
+	if len(capturedConfig.MCPServers) != 1 || capturedConfig.MCPServers["todo"].Name != "todo" {
+		t.Fatalf("Expected config-only prompt file to replace MCP servers, got %#v", capturedConfig.MCPServers)
+	}
+	if !strings.Contains(capturedConfig.SystemPrompt, "Prompt file: 02-instructions.md") {
+		t.Fatalf("Expected prompt instructions to remain in the system prompt, got %q", capturedConfig.SystemPrompt)
+	}
+}
+
 func TestSubAgentRunReturnsFailureWithoutLeakingDetailsByDefault(t *testing.T) {
 	t.Parallel()
 

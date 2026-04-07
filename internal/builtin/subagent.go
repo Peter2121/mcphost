@@ -111,17 +111,20 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 	outputInstructions := strings.TrimSpace(request.GetString("output_instructions", ""))
 	includeResponse := request.GetBool("include_response", false) || outputInstructions != ""
 
-	maxSteps := s.defaults.effectiveMaxSteps()
-	if override := int(request.GetFloat("max_steps", 0)); override > 0 {
-		maxSteps = override
-	}
-
-	systemPrompt, err := s.buildSystemPrompt(promptPath, promptFile, systemPromptAppend)
+	systemPrompt, promptOverrides, err := s.buildSystemPrompt(promptPath, promptFile, systemPromptAppend)
 	if err != nil {
 		return s.failureResult(err, includeResponse), nil
 	}
 
-	childConfig, err := s.buildChildConfig(systemPrompt, maxSteps)
+	maxSteps := s.defaults.effectiveMaxSteps()
+	if promptOverrides != nil && promptOverrides.MaxSteps > 0 {
+		maxSteps = promptOverrides.MaxSteps
+	}
+	if override := int(request.GetFloat("max_steps", 0)); override > 0 {
+		maxSteps = override
+	}
+
+	childConfig, err := s.buildChildConfig(systemPrompt, promptOverrides, maxSteps)
 	if err != nil {
 		return s.failureResult(err, includeResponse), nil
 	}
@@ -141,30 +144,32 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 	return withSubAgentMeta(mcp.NewToolResultText("success"), "success", responseText), nil
 }
 
-func (s *subAgentServer) buildSystemPrompt(promptPath string, promptFile string, systemPromptAppend string) (string, error) {
+func (s *subAgentServer) buildSystemPrompt(promptPath string, promptFile string, systemPromptAppend string) (string, *config.Config, error) {
 	var sections []string
 
 	if s.defaults.SystemPrompt != "" {
 		sections = append(sections, strings.TrimSpace(s.defaults.SystemPrompt))
 	}
 
+	promptOverrides := &config.Config{}
 	promptSource := resolvePromptSource(promptPath, promptFile)
 	if promptSource != "" {
-		promptSections, err := loadPromptSections(promptSource)
+		promptDefinition, err := loadPromptDefinition(promptSource)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		sections = append(sections, promptSections...)
+		sections = append(sections, promptDefinition.Sections...)
+		promptOverrides = promptDefinition.Config
 	}
 
 	if systemPromptAppend != "" {
 		sections = append(sections, systemPromptAppend)
 	}
 
-	return joinPromptSections(sections...), nil
+	return joinPromptSections(sections...), promptOverrides, nil
 }
 
-func (s *subAgentServer) buildChildConfig(systemPrompt string, maxSteps int) (*config.Config, error) {
+func (s *subAgentServer) buildChildConfig(systemPrompt string, promptOverrides *config.Config, maxSteps int) (*config.Config, error) {
 	encoded, err := json.Marshal(s.hostConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to clone host config: %w", err)
@@ -179,16 +184,17 @@ func (s *subAgentServer) buildChildConfig(systemPrompt string, maxSteps int) (*c
 		childConfig.MCPServers = make(map[string]config.MCPServerConfig)
 	}
 
-	for serverName, serverConfig := range childConfig.MCPServers {
-		if serverConfig.GetTransportType() == "inprocess" && serverConfig.Name == "subagent" {
-			delete(childConfig.MCPServers, serverName)
-		}
-	}
+	applySubAgentConfigOverrides(&childConfig, promptOverrides)
+	removeNestedSubAgentServers(&childConfig)
 
 	childConfig.SystemPrompt = systemPrompt
 	childConfig.Prompt = ""
 	childConfig.MaxSteps = maxSteps
-	childConfig.Model = s.modelString
+	if promptOverrides != nil && strings.TrimSpace(promptOverrides.Model) != "" {
+		childConfig.Model = strings.TrimSpace(promptOverrides.Model)
+	} else {
+		childConfig.Model = s.modelString
+	}
 	childConfig.NoExit = false
 	childConfig.Debug = false
 	streamDisabled := false
@@ -329,18 +335,19 @@ func resolvePromptSource(promptPath string, promptFile string) string {
 	return promptPath
 }
 
-func loadPromptSections(promptSource string) ([]string, error) {
+type subAgentPromptDefinition struct {
+	Sections []string
+	Config   *config.Config
+}
+
+func loadPromptDefinition(promptSource string) (*subAgentPromptDefinition, error) {
 	info, err := os.Stat(promptSource)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read prompt source %q: %w", promptSource, err)
 	}
 
 	if !info.IsDir() {
-		content, err := os.ReadFile(promptSource)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read prompt_file %q: %w", promptSource, err)
-		}
-		return []string{strings.TrimSpace(string(content))}, nil
+		return loadPromptFileDefinition(promptSource)
 	}
 
 	promptFiles, err := listPromptFiles(promptSource)
@@ -351,31 +358,53 @@ func loadPromptSections(promptSource string) ([]string, error) {
 		return nil, fmt.Errorf("prompt_path %q does not contain any prompt files", promptSource)
 	}
 
-	sections := make([]string, 0, len(promptFiles))
+	definition := &subAgentPromptDefinition{
+		Sections: make([]string, 0, len(promptFiles)),
+		Config:   &config.Config{},
+	}
 	for _, promptFile := range promptFiles {
-		content, err := os.ReadFile(promptFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read prompt file %q from prompt_path %q: %w", promptFile, promptSource, err)
-		}
-
 		relativePath, err := filepath.Rel(promptSource, promptFile)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve prompt file %q relative to %q: %w", promptFile, promptSource, err)
 		}
 
-		trimmed := strings.TrimSpace(string(content))
-		if trimmed == "" {
+		fileDefinition, err := loadPromptFileDefinition(promptFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load prompt file %q from prompt_path %q: %w", promptFile, promptSource, err)
+		}
+
+		mergeSubAgentPromptConfig(definition.Config, fileDefinition.Config)
+
+		combinedText := joinPromptSections(fileDefinition.Sections...)
+		if combinedText == "" {
 			continue
 		}
 
-		sections = append(sections, fmt.Sprintf("Prompt file: %s\n\n%s", filepath.ToSlash(relativePath), trimmed))
+		definition.Sections = append(definition.Sections, fmt.Sprintf("Prompt file: %s\n\n%s", filepath.ToSlash(relativePath), combinedText))
 	}
 
-	if len(sections) == 0 {
+	if len(definition.Sections) == 0 && !hasSubAgentPromptOverrides(definition.Config) {
 		return nil, fmt.Errorf("prompt_path %q does not contain any non-empty prompt files", promptSource)
 	}
 
-	return sections, nil
+	return definition, nil
+}
+
+func loadPromptFileDefinition(promptFile string) (*subAgentPromptDefinition, error) {
+	content, err := os.ReadFile(promptFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read prompt_file %q: %w", promptFile, err)
+	}
+
+	promptConfig, err := config.ParsePromptContent(string(content))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse prompt_file %q: %w", promptFile, err)
+	}
+
+	return &subAgentPromptDefinition{
+		Sections: buildSubAgentPromptSections(promptConfig),
+		Config:   sanitizeSubAgentPromptConfig(promptConfig),
+	}, nil
 }
 
 func listPromptFiles(promptDir string) ([]string, error) {
@@ -414,6 +443,130 @@ func isPromptFile(path string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func buildSubAgentPromptSections(promptConfig *config.Config) []string {
+	if promptConfig == nil {
+		return nil
+	}
+	return compactPromptSections(promptConfig.SystemPrompt, promptConfig.Prompt)
+}
+
+func compactPromptSections(parts ...string) []string {
+	filtered := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			filtered = append(filtered, trimmed)
+		}
+	}
+	return filtered
+}
+
+func sanitizeSubAgentPromptConfig(promptConfig *config.Config) *config.Config {
+	if promptConfig == nil {
+		return &config.Config{}
+	}
+
+	sanitized := *promptConfig
+	sanitized.SystemPrompt = ""
+	sanitized.Prompt = ""
+
+	return &sanitized
+}
+
+func hasSubAgentPromptOverrides(promptConfig *config.Config) bool {
+	if promptConfig == nil {
+		return false
+	}
+
+	return len(promptConfig.MCPServers) > 0 ||
+		promptConfig.Skills.IsConfigured() ||
+		promptConfig.Model != "" ||
+		promptConfig.MaxSteps > 0 ||
+		promptConfig.ProviderAPIKey != "" ||
+		promptConfig.ProviderURL != "" ||
+		promptConfig.MaxTokens > 0 ||
+		promptConfig.Temperature != nil ||
+		promptConfig.TopP != nil ||
+		promptConfig.TopK != nil ||
+		len(promptConfig.StopSequences) > 0 ||
+		promptConfig.Stream != nil ||
+		promptConfig.NoExit ||
+		promptConfig.TLSSkipVerify
+}
+
+func mergeSubAgentPromptConfig(base *config.Config, override *config.Config) {
+	if base == nil || override == nil {
+		return
+	}
+
+	if len(override.MCPServers) > 0 {
+		base.MCPServers = override.MCPServers
+	}
+	if override.Skills.IsConfigured() {
+		base.Skills = override.Skills
+	}
+	if override.Model != "" {
+		base.Model = override.Model
+	}
+	if override.MaxSteps > 0 {
+		base.MaxSteps = override.MaxSteps
+	}
+	if override.ProviderAPIKey != "" {
+		base.ProviderAPIKey = override.ProviderAPIKey
+	}
+	if override.ProviderURL != "" {
+		base.ProviderURL = override.ProviderURL
+	}
+	if override.MaxTokens > 0 {
+		base.MaxTokens = override.MaxTokens
+	}
+	if override.Temperature != nil {
+		temperature := *override.Temperature
+		base.Temperature = &temperature
+	}
+	if override.TopP != nil {
+		topP := *override.TopP
+		base.TopP = &topP
+	}
+	if override.TopK != nil {
+		topK := *override.TopK
+		base.TopK = &topK
+	}
+	if len(override.StopSequences) > 0 {
+		base.StopSequences = append([]string(nil), override.StopSequences...)
+	}
+	if override.Stream != nil {
+		stream := *override.Stream
+		base.Stream = &stream
+	}
+	if override.NoExit {
+		base.NoExit = true
+	}
+	if override.TLSSkipVerify {
+		base.TLSSkipVerify = true
+	}
+}
+
+func applySubAgentConfigOverrides(childConfig *config.Config, promptOverrides *config.Config) {
+	if childConfig == nil || promptOverrides == nil {
+		return
+	}
+
+	mergeSubAgentPromptConfig(childConfig, promptOverrides)
+}
+
+func removeNestedSubAgentServers(childConfig *config.Config) {
+	if childConfig == nil {
+		return
+	}
+
+	for serverName, serverConfig := range childConfig.MCPServers {
+		if serverConfig.GetTransportType() == "inprocess" && serverConfig.Name == "subagent" {
+			delete(childConfig.MCPServers, serverName)
+		}
 	}
 }
 
