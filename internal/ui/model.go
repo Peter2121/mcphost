@@ -86,6 +86,10 @@ type AppModelOptions struct {
 	// UsageTracker provides token usage statistics for /usage and /reset-usage.
 	// May be nil if usage tracking is unavailable for the current model.
 	UsageTracker *UsageTracker
+
+	// InitialPrompt, when non-empty, is submitted automatically once the TUI starts
+	// (e.g. mcphost -p "..." without --quiet).
+	InitialPrompt string
 }
 
 // AppModel is the root Bubble Tea model for the interactive TUI. It owns the
@@ -173,6 +177,9 @@ type AppModel struct {
 
 	lastSubagentUsage *subagentstats.Payload
 	subagentWorking   bool
+
+	// initialPrompt is copied from options for Init() auto-submit (empty after first use).
+	initialPrompt string
 }
 
 // --------------------------------------------------------------------------
@@ -235,6 +242,7 @@ func NewAppModel(appCtrl AppController, opts AppModelOptions) *AppModel {
 		width:          width,
 		height:         height,
 		sessionStart:   time.Now(),
+		initialPrompt:  strings.TrimSpace(opts.InitialPrompt),
 	}
 
 	// Wire up child components now that we have the concrete implementations.
@@ -263,6 +271,14 @@ func (m *AppModel) Init() tea.Cmd {
 	}
 	if m.stream != nil {
 		cmds = append(cmds, m.stream.Init())
+	}
+
+	if m.initialPrompt != "" {
+		p := m.initialPrompt
+		m.initialPrompt = ""
+		cmds = append(cmds, func() tea.Msg {
+			return submitMsg{Text: p}
+		})
 	}
 
 	return tea.Batch(cmds...)
