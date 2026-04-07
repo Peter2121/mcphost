@@ -1,6 +1,10 @@
 package app
 
-import "charm.land/fantasy"
+import (
+	"time"
+
+	"charm.land/fantasy"
+)
 
 // StreamChunkEvent is sent by the app layer when a streaming text delta arrives
 // from the LLM. Each chunk contains an incremental portion of the response.
@@ -37,6 +41,16 @@ type ToolResultEvent struct {
 	Result string
 	// IsError indicates whether the tool returned an error result.
 	IsError bool
+	// ResultMeta contains MCP tool result _meta additional fields when present.
+	ResultMeta map[string]any
+}
+
+// LLMStepCompleteEvent is sent after each LLM completion round inside a user step
+// (streaming agent loop). Used for per-round token display without double-counting
+// session billing.
+type LLMStepCompleteEvent struct {
+	Usage        fantasy.Usage
+	FinishReason fantasy.FinishReason
 }
 
 // ToolCallContentEvent is sent when a step includes text content alongside tool calls.
@@ -60,6 +74,10 @@ type StepCompleteEvent struct {
 	Response *fantasy.Response
 	// Usage contains aggregated token usage data for the step.
 	Usage fantasy.Usage
+	// Duration is wall-clock time for the full user step (agent run).
+	Duration time.Duration
+	// LLMRounds is the number of model rounds in this step (tool-calling iterations).
+	LLMRounds int
 }
 
 // StepErrorEvent is sent when an agent step fails with an error.

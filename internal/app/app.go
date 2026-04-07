@@ -3,12 +3,15 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/fantasy"
 
 	"github.com/mark3labs/mcphost/internal/agent"
+	"github.com/mark3labs/mcphost/internal/subagentstats"
 )
 
 // App is the application-layer orchestrator. It owns the agentic loop,
@@ -173,6 +176,7 @@ func (a *App) RunOnce(ctx context.Context, prompt string) error {
 	a.cancelStep = cancel
 	a.mu.Unlock()
 
+	stepStart := time.Now()
 	result, err := a.executeStep(stepCtx, prompt, nil)
 	if err != nil {
 		return err
@@ -180,6 +184,14 @@ func (a *App) RunOnce(ctx context.Context, prompt string) error {
 
 	// Record token usage for the completed step.
 	a.updateUsage(result, prompt)
+
+	if os.Getenv(subagentstats.EmitEnv) == "1" {
+		fr := ""
+		if result.FinalResponse != nil {
+			fr = string(result.FinalResponse.FinishReason)
+		}
+		subagentstats.WriteLine(os.Stderr, result.TotalUsage, result.StepCount, fr, time.Since(stepStart))
+	}
 
 	responseText := ""
 	if result.FinalResponse != nil {
@@ -209,6 +221,7 @@ func (a *App) RunOnceWithDisplay(ctx context.Context, prompt string, eventFn fun
 	a.cancelStep = cancel
 	a.mu.Unlock()
 
+	stepStart := time.Now()
 	result, err := a.executeStep(stepCtx, prompt, eventFn)
 	if err != nil {
 		return err
@@ -220,8 +233,10 @@ func (a *App) RunOnceWithDisplay(ctx context.Context, prompt string, eventFn fun
 	// Send step complete so the display handler can render the final response.
 	if eventFn != nil && result.FinalResponse != nil {
 		eventFn(StepCompleteEvent{
-			Response: result.FinalResponse,
-			Usage:    result.TotalUsage,
+			Response:  result.FinalResponse,
+			Usage:     result.TotalUsage,
+			Duration:  time.Since(stepStart),
+			LLMRounds: result.StepCount,
 		})
 	}
 
@@ -309,6 +324,7 @@ func (a *App) runPrompt(prompt string) {
 		}
 	}
 
+	stepStart := time.Now()
 	result, err := a.executeStep(stepCtx, prompt, eventFn)
 	if err != nil {
 		if stepCtx.Err() != nil {
@@ -326,8 +342,10 @@ func (a *App) runPrompt(prompt string) {
 	a.updateUsage(result, prompt)
 
 	a.sendEvent(StepCompleteEvent{
-		Response: result.FinalResponse,
-		Usage:    result.TotalUsage,
+		Response:  result.FinalResponse,
+		Usage:     result.TotalUsage,
+		Duration:  time.Since(stepStart),
+		LLMRounds: result.StepCount,
 	})
 }
 
@@ -368,12 +386,13 @@ func (a *App) executeStep(ctx context.Context, prompt string, eventFn func(tea.M
 			sendFn(ToolExecutionEvent{ToolName: toolName, IsStarting: isStarting})
 		},
 		// onToolResult
-		func(toolName, toolArgs, result string, isError bool) {
+		func(toolName, toolArgs, res string, isError bool, resultMeta map[string]any) {
 			sendFn(ToolResultEvent{
-				ToolName: toolName,
-				ToolArgs: toolArgs,
-				Result:   result,
-				IsError:  isError,
+				ToolName:   toolName,
+				ToolArgs:   toolArgs,
+				Result:     res,
+				IsError:    isError,
+				ResultMeta: resultMeta,
 			})
 		},
 		// onResponse (final non-streaming response)
@@ -387,6 +406,13 @@ func (a *App) executeStep(ctx context.Context, prompt string, eventFn func(tea.M
 		// onStreamingResponse — spinner keeps running alongside streaming text
 		func(chunk string) {
 			sendFn(StreamChunkEvent{Content: chunk})
+		},
+		// onLLMStepComplete — per model round (for TUI token lines without double billing)
+		func(step fantasy.StepResult) {
+			sendFn(LLMStepCompleteEvent{
+				Usage:        step.Usage,
+				FinishReason: step.FinishReason,
+			})
 		},
 	)
 

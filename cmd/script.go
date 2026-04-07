@@ -394,16 +394,14 @@ func substituteVariables(content string, variables map[string]string) string {
 	return result
 }
 
-// runScriptMode executes the script using the unified agentic loop
+// runScriptMode executes the script using the unified agentic loop.
+// With --quiet: RunOnce (stdout only); with --no-exit, the Bubble Tea TUI starts afterward.
+// Without --quiet: same interactive TUI as mcphost -p (script prompt submitted on startup).
 func runScriptMode(ctx context.Context, mcpConfig *config.Config, prompt string, noExit bool) error {
-	// Set up logging
 	if debugMode || mcpConfig.Debug {
 		log.SetFlags(log.LstdFlags | log.Lshortfile)
 	}
 
-	// Create agent using shared setup. Script frontmatter values are already
-	// merged into viper by overrideConfigWithFrontmatter (PreRun hook), so
-	// BuildProviderConfig inside SetupAgent reads the correct final values.
 	agentResult, err := SetupAgent(ctx, AgentSetupOptions{
 		MCPConfig: mcpConfig,
 	})
@@ -413,41 +411,54 @@ func runScriptMode(ctx context.Context, mcpConfig *config.Config, prompt string,
 	mcpAgent := agentResult.Agent
 	defer func() { _ = mcpAgent.Close() }()
 
-	// Collect model/server/tool metadata.
 	parsedProvider, modelName, serverNames, toolNames := CollectAgentMetadata(mcpAgent, mcpConfig)
+	appOpts := BuildAppOptions(mcpAgent, mcpConfig, modelName, serverNames, toolNames)
 
-	// Create CLI display layer.
-	cli, err := SetupCLIForNonInteractive(mcpAgent)
-	if err != nil {
-		return fmt.Errorf("failed to setup CLI: %v", err)
+	if quietFlag {
+		cli, cliErr := SetupCLIForNonInteractive(mcpAgent)
+		if cliErr != nil {
+			return fmt.Errorf("failed to setup CLI: %w", cliErr)
+		}
+		if agentResult.BufferedLogger != nil {
+			msgs := agentResult.BufferedLogger.GetMessages()
+			if len(msgs) > 0 {
+				cli.DisplayDebugMessage(strings.Join(msgs, "\n  "))
+			}
+		}
+		DisplayDebugConfig(cli, mcpAgent, mcpConfig, parsedProvider)
+		var usageTracker *ui.UsageTracker
+		if t := cli.GetUsageTracker(); t != nil {
+			usageTracker = t
+			appOpts.UsageTracker = t
+		}
+
+		appInstance := app.New(appOpts, nil)
+		defer appInstance.Close()
+
+		if err := appInstance.RunOnce(ctx, prompt); err != nil {
+			return err
+		}
+		if noExit {
+			return runInteractiveModeBubbleTea(ctx, appInstance, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker, "")
+		}
+		return nil
 	}
 
-	DisplayDebugConfig(cli, mcpAgent, mcpConfig, parsedProvider)
-
-	// Build app options.
-	appOpts := BuildAppOptions(mcpAgent, mcpConfig, modelName, serverNames, toolNames)
-	if cli != nil {
-		if tracker := cli.GetUsageTracker(); tracker != nil {
-			appOpts.UsageTracker = tracker
+	if agentResult.BufferedLogger != nil {
+		msgs := agentResult.BufferedLogger.GetMessages()
+		if len(msgs) > 0 {
+			fmt.Println(strings.Join(msgs, "\n  "))
 		}
+	}
+
+	var usageTracker *ui.UsageTracker
+	if t := ui.CreateUsageTracker(viper.GetString("model"), viper.GetString("provider-api-key")); t != nil {
+		usageTracker = t
+		appOpts.UsageTracker = t
 	}
 
 	appInstance := app.New(appOpts, nil)
 	defer appInstance.Close()
 
-	if quietFlag {
-		// Quiet mode: no intermediate display, just print final response.
-		return appInstance.RunOnce(ctx, prompt)
-	}
-
-	// Display user message before running the agent.
-	if cli != nil {
-		cli.DisplayUserMessage(prompt)
-	}
-
-	// Build an event handler that routes app events to the CLI.
-	eventHandler := ui.NewCLIEventHandler(cli, modelName)
-	err = appInstance.RunOnceWithDisplay(ctx, prompt, eventHandler.Handle)
-	eventHandler.Cleanup()
-	return err
+	return runInteractiveModeBubbleTea(ctx, appInstance, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker, prompt)
 }

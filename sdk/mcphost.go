@@ -139,13 +139,19 @@ func (m *MCPHost) PromptWithCallbacks(
 	messages = append(messages, userMsg)
 
 	// Call agent with callbacks
+	wrappedToolResult := func(name, args, res string, isError bool, _ map[string]any) {
+		if onToolResult != nil {
+			onToolResult(name, args, res, isError)
+		}
+	}
 	result, err := m.agent.GenerateWithLoopAndStreaming(ctx, messages,
 		onToolCall,
 		nil, // onToolExecution
-		onToolResult,
+		wrappedToolResult,
 		nil, // onResponse
 		nil, // onToolCallContent
 		onStreaming,
+		nil, // onLLMStepComplete
 	)
 	if err != nil {
 		return "", err

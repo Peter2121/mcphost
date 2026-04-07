@@ -56,6 +56,7 @@ func (s *stubAgent) GenerateWithLoopAndStreaming(
 	_ agent.ResponseHandler,
 	_ agent.ToolCallContentHandler,
 	_ agent.StreamingResponseHandler,
+	_ agent.LLMStepCompleteHandler,
 ) (*agent.GenerateWithLoopResult, error) {
 	// Optional blocking: wait for a signal or ctx cancellation.
 	if s.blockCh != nil {

@@ -102,7 +102,7 @@ Examples:
   mcphost -m openai/gpt-4
   mcphost -m google/gemini-2.0-flash
   
-  # Non-interactive mode
+  # Prompt from CLI (TUI by default; add --quiet for stdout-only)
   mcphost -p "What is the weather like today?"
   mcphost -p "Calculate 15 * 23" --quiet
   
@@ -271,9 +271,9 @@ func init() {
 	rootCmd.PersistentFlags().
 		BoolVar(&debugMode, "debug", false, "enable debug logging")
 	rootCmd.PersistentFlags().
-		StringVarP(&promptFlag, "prompt", "p", "", "run in non-interactive mode with the given prompt")
+		StringVarP(&promptFlag, "prompt", "p", "", "run with this prompt (-p alone uses the TUI; add --quiet for stdout-only, no TUI)")
 	rootCmd.PersistentFlags().
-		BoolVar(&quietFlag, "quiet", false, "suppress all output (only works with --prompt)")
+		BoolVar(&quietFlag, "quiet", false, "with --prompt/-p: print only the final answer to stdout (no Bubble Tea TUI)")
 	rootCmd.PersistentFlags().
 		BoolVar(&noExitFlag, "no-exit", false, "prevent non-interactive mode from exiting, show input prompt instead")
 	rootCmd.PersistentFlags().
@@ -330,6 +330,73 @@ func init() {
 
 	// Add subcommands
 	rootCmd.AddCommand(authCmd)
+}
+
+// displaySessionHistoryToCLI prints a loaded session to the CLI as it would appear
+// during streamed output (used before starting the TUI with -p and a session file).
+func displaySessionHistoryToCLI(cli *ui.CLI, loadedSession *session.Session) {
+	if cli == nil || loadedSession == nil {
+		return
+	}
+	toolCallMap := make(map[string]session.ToolCall)
+	for _, sessionMsg := range loadedSession.Messages {
+		if sessionMsg.Role == "assistant" && len(sessionMsg.ToolCalls) > 0 {
+			for _, tc := range sessionMsg.ToolCalls {
+				toolCallMap[tc.ID] = tc
+			}
+		}
+	}
+
+	for _, sessionMsg := range loadedSession.Messages {
+		switch sessionMsg.Role {
+		case "user":
+			cli.DisplayUserMessage(sessionMsg.Content)
+		case "assistant":
+			if len(sessionMsg.ToolCalls) > 0 {
+				for _, tc := range sessionMsg.ToolCalls {
+					var argsStr string
+					if argBytes, err := json.Marshal(tc.Arguments); err == nil {
+						argsStr = string(argBytes)
+					}
+					cli.DisplayToolCallMessage(tc.Name, argsStr)
+				}
+			}
+			if sessionMsg.Content != "" {
+				_ = cli.DisplayAssistantMessage(sessionMsg.Content)
+			}
+		case "tool":
+			if sessionMsg.ToolCallID != "" {
+				if toolCall, exists := toolCallMap[sessionMsg.ToolCallID]; exists {
+					var argsStr string
+					if argBytes, err := json.Marshal(toolCall.Arguments); err == nil {
+						argsStr = string(argBytes)
+					}
+					resultContent := sessionMsg.Content
+					var mcpContent struct {
+						Content []struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"content"`
+					}
+					if err := json.Unmarshal([]byte(sessionMsg.Content), &mcpContent); err == nil {
+						if len(mcpContent.Content) > 0 && mcpContent.Content[0].Type == "text" {
+							resultContent = mcpContent.Content[0].Text
+						}
+					} else {
+						var unquoted string
+						if err := json.Unmarshal([]byte(sessionMsg.Content), &unquoted); err == nil {
+							if err := json.Unmarshal([]byte(unquoted), &mcpContent); err == nil {
+								if len(mcpContent.Content) > 0 && mcpContent.Content[0].Type == "text" {
+									resultContent = mcpContent.Content[0].Text
+								}
+							}
+						}
+					}
+					cli.DisplayToolMessage(toolCall.Name, argsStr, resultContent, false)
+				}
+			}
+		}
+	}
 }
 
 func runMCPHost(ctx context.Context) error {
@@ -399,16 +466,16 @@ func runNormalMode(ctx context.Context) error {
 	// Collect model/server/tool metadata for display and app options.
 	parsedProvider, modelName, serverNames, toolNames := CollectAgentMetadata(mcpAgent, mcpConfig)
 
-	// Create CLI for non-interactive mode only.
+	// CLI is only required for --quiet --prompt (minimal RunOnce output) and for
+	// replaying a loaded session to stdout before the TUI when using -p without --quiet.
 	var cli *ui.CLI
-	if promptFlag != "" {
+	if promptFlag != "" && quietFlag {
 		cli, err = SetupCLIForNonInteractive(mcpAgent)
 		if err != nil {
 			return fmt.Errorf("failed to setup CLI: %v", err)
 		}
 
-		// Display buffered debug messages if any (non-interactive path only).
-		if agentResult.BufferedLogger != nil && cli != nil {
+		if agentResult.BufferedLogger != nil {
 			msgs := agentResult.BufferedLogger.GetMessages()
 			if len(msgs) > 0 {
 				cli.DisplayDebugMessage(strings.Join(msgs, "\n  "))
@@ -416,6 +483,11 @@ func runNormalMode(ctx context.Context) error {
 		}
 
 		DisplayDebugConfig(cli, mcpAgent, mcpConfig, parsedProvider)
+	} else if promptFlag != "" && !quietFlag && agentResult.BufferedLogger != nil {
+		msgs := agentResult.BufferedLogger.GetMessages()
+		if len(msgs) > 0 {
+			fmt.Println(strings.Join(msgs, "\n  "))
+		}
 	}
 
 	// Main interaction logic
@@ -451,86 +523,12 @@ func runNormalMode(ctx context.Context) error {
 			sessionManager = session.NewManagerWithSession(loadedSession, saveSessionPath)
 		}
 
-		if !quietFlag && cli != nil {
-			// Create a map of tool call IDs to tool calls for quick lookup
-			toolCallMap := make(map[string]session.ToolCall)
-			for _, sessionMsg := range loadedSession.Messages {
-				if sessionMsg.Role == "assistant" && len(sessionMsg.ToolCalls) > 0 {
-					for _, tc := range sessionMsg.ToolCalls {
-						toolCallMap[tc.ID] = tc
-					}
-				}
+		if !quietFlag && promptFlag != "" {
+			replayCli, replayErr := SetupCLIForNonInteractive(mcpAgent)
+			if replayErr != nil {
+				return fmt.Errorf("failed to setup CLI for session replay: %w", replayErr)
 			}
-
-			// Display all previous messages as they would have appeared
-			for _, sessionMsg := range loadedSession.Messages {
-				switch sessionMsg.Role {
-				case "user":
-					cli.DisplayUserMessage(sessionMsg.Content)
-				case "assistant":
-					// Display tool calls if present
-					if len(sessionMsg.ToolCalls) > 0 {
-						for _, tc := range sessionMsg.ToolCalls {
-							// Convert arguments to string
-							var argsStr string
-							if argBytes, err := json.Marshal(tc.Arguments); err == nil {
-								argsStr = string(argBytes)
-							}
-
-							// Display tool call
-							cli.DisplayToolCallMessage(tc.Name, argsStr)
-						}
-					}
-
-					// Display assistant response (only if there's content)
-					if sessionMsg.Content != "" {
-						_ = cli.DisplayAssistantMessage(sessionMsg.Content)
-					}
-				case "tool":
-					// Display tool result
-					if sessionMsg.ToolCallID != "" {
-						if toolCall, exists := toolCallMap[sessionMsg.ToolCallID]; exists {
-							// Convert arguments to string
-							var argsStr string
-							if argBytes, err := json.Marshal(toolCall.Arguments); err == nil {
-								argsStr = string(argBytes)
-							}
-
-							// Parse tool result content - it might be JSON-encoded MCP content
-							resultContent := sessionMsg.Content
-
-							// Try to parse as MCP content structure
-							var mcpContent struct {
-								Content []struct {
-									Type string `json:"type"`
-									Text string `json:"text"`
-								} `json:"content"`
-							}
-
-							// First try to unmarshal as-is
-							if err := json.Unmarshal([]byte(sessionMsg.Content), &mcpContent); err == nil {
-								// Extract text from MCP content structure
-								if len(mcpContent.Content) > 0 && mcpContent.Content[0].Type == "text" {
-									resultContent = mcpContent.Content[0].Text
-								}
-							} else {
-								// If that fails, try unquoting first (in case it's double-encoded)
-								var unquoted string
-								if err := json.Unmarshal([]byte(sessionMsg.Content), &unquoted); err == nil {
-									if err := json.Unmarshal([]byte(unquoted), &mcpContent); err == nil {
-										if len(mcpContent.Content) > 0 && mcpContent.Content[0].Type == "text" {
-											resultContent = mcpContent.Content[0].Text
-										}
-									}
-								}
-							}
-
-							// Display tool result (assuming no error for saved results)
-							cli.DisplayToolMessage(toolCall.Name, argsStr, resultContent, false)
-						}
-					}
-				}
-			}
+			displaySessionHistoryToCLI(replayCli, loadedSession)
 		}
 	} else if saveSessionPath != "" {
 		// Only saving, create new session manager
@@ -566,57 +564,36 @@ func runNormalMode(ctx context.Context) error {
 	appInstance := app.New(appOpts, messages)
 	defer appInstance.Close()
 
-	// Check if running in non-interactive mode
-	if promptFlag != "" {
-		return runNonInteractiveModeApp(ctx, appInstance, cli, promptFlag, quietFlag, noExitFlag, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker)
+	// --prompt with --quiet: minimal stdout-only run (and optional --no-exit → TUI after).
+	if promptFlag != "" && quietFlag {
+		return runNonInteractiveModeApp(ctx, appInstance, cli, promptFlag, true, noExitFlag, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker)
 	}
 
-	// Quiet mode is not allowed in interactive mode
+	// --prompt without --quiet: full Bubble Tea TUI with the prompt submitted on startup.
+	if promptFlag != "" && !quietFlag {
+		return runInteractiveModeBubbleTea(ctx, appInstance, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker, promptFlag)
+	}
+
 	if quietFlag {
 		return fmt.Errorf("--quiet flag can only be used with --prompt/-p")
 	}
 
-	return runInteractiveModeBubbleTea(ctx, appInstance, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker)
+	return runInteractiveModeBubbleTea(ctx, appInstance, modelName, parsedProvider, mcpAgent.GetLoadingMessage(), serverNames, toolNames, usageTracker, "")
 }
 
-// runNonInteractiveModeApp executes a single prompt via the app layer and exits,
-// or transitions to the interactive BubbleTea TUI when --no-exit is set.
-//
-// In quiet mode, RunOnce is used (no intermediate output, final response only).
-// Otherwise, RunOnceWithDisplay streams tool calls and responses through the
-// shared CLIEventHandler — giving --prompt mode the same rich output as script
-// mode. This eliminates the previous split where --prompt silently swallowed
-// all intermediate events.
-//
-// When --no-exit is set, after the prompt completes the interactive BubbleTea
-// TUI is started so the user can continue the conversation.
+// runNonInteractiveModeApp runs a single prompt with RunOnce (stdout final answer only)
+// and optionally hands off to the interactive TUI when --no-exit is set.
+// Used only for --prompt together with --quiet.
 func runNonInteractiveModeApp(ctx context.Context, appInstance *app.App, cli *ui.CLI, prompt string, quiet, noExit bool, modelName, providerName, loadingMessage string, serverNames, toolNames []string, usageTracker *ui.UsageTracker) error {
-	if quiet {
-		// Quiet mode: no intermediate display, just print final response.
-		if err := appInstance.RunOnce(ctx, prompt); err != nil {
-			return err
-		}
-	} else if cli != nil {
-		// Display user message before running the agent.
-		cli.DisplayUserMessage(prompt)
+	_ = cli
+	_ = quiet
 
-		// Route events through the shared CLI event handler.
-		eventHandler := ui.NewCLIEventHandler(cli, modelName)
-		err := appInstance.RunOnceWithDisplay(ctx, prompt, eventHandler.Handle)
-		eventHandler.Cleanup()
-		if err != nil {
-			return err
-		}
-	} else {
-		// No CLI available (shouldn't happen in non-quiet mode, but be safe).
-		if err := appInstance.RunOnce(ctx, prompt); err != nil {
-			return err
-		}
+	if err := appInstance.RunOnce(ctx, prompt); err != nil {
+		return err
 	}
 
-	// If --no-exit was requested, hand off to the interactive TUI.
 	if noExit {
-		return runInteractiveModeBubbleTea(ctx, appInstance, modelName, providerName, loadingMessage, serverNames, toolNames, usageTracker)
+		return runInteractiveModeBubbleTea(ctx, appInstance, modelName, providerName, loadingMessage, serverNames, toolNames, usageTracker, "")
 	}
 
 	return nil
@@ -633,7 +610,7 @@ func runNonInteractiveModeApp(ctx context.Context, appInstance *app.App, cli *ui
 //  4. Calls program.Run() which blocks until the user quits (Ctrl+C or /quit).
 //
 // SetupCLI is not used for interactive mode; the TUI (AppModel) handles its own rendering.
-func runInteractiveModeBubbleTea(_ context.Context, appInstance *app.App, modelName, providerName, loadingMessage string, serverNames, toolNames []string, usageTracker *ui.UsageTracker) error {
+func runInteractiveModeBubbleTea(_ context.Context, appInstance *app.App, modelName, providerName, loadingMessage string, serverNames, toolNames []string, usageTracker *ui.UsageTracker, initialPrompt string) error {
 	// Determine terminal size; fall back gracefully.
 	termWidth, termHeight, err := term.GetSize(int(os.Stdout.Fd()))
 	if err != nil || termWidth == 0 {
@@ -651,6 +628,7 @@ func runInteractiveModeBubbleTea(_ context.Context, appInstance *app.App, modelN
 		ServerNames:    serverNames,
 		ToolNames:      toolNames,
 		UsageTracker:   usageTracker,
+		InitialPrompt:  initialPrompt,
 	})
 
 	// Print startup info to stdout before Bubble Tea takes over the screen.

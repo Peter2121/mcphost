@@ -23,6 +23,7 @@ type AgentRunner interface {
 		onResponse agent.ResponseHandler,
 		onToolCallContent agent.ToolCallContentHandler,
 		onStreamingResponse agent.StreamingResponseHandler,
+		onLLMStepComplete agent.LLMStepCompleteHandler,
 	) (*agent.GenerateWithLoopResult, error)
 }
 
