@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"charm.land/fantasy"
@@ -19,6 +21,7 @@ const defaultSubAgentMaxSteps = 10
 
 type subAgentConfig struct {
 	PromptFile   string
+	PromptPath   string
 	SystemPrompt string
 	MaxSteps     int
 }
@@ -67,7 +70,10 @@ func NewSubAgentServer(options map[string]any, model fantasy.LanguageModel, host
 			mcp.Description("Optional extra task context appended to the sub-agent prompt"),
 		),
 		mcp.WithString("prompt_file",
-			mcp.Description("Optional markdown file path used as the sub-agent preprompt. Overrides the server default for this call"),
+			mcp.Description("Optional prompt file path used as the sub-agent preprompt. When prompt_path is set to a directory, relative values are resolved against it"),
+		),
+		mcp.WithString("prompt_path",
+			mcp.Description("Optional prompt path used as the sub-agent preprompt source. Accepts a file or directory and overrides the server default for this call"),
 		),
 		mcp.WithString("system_prompt_append",
 			mcp.Description("Optional extra system prompt text appended after the preprompt file"),
@@ -97,6 +103,7 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 
 	contextText := strings.TrimSpace(request.GetString("context", ""))
 	promptFile := strings.TrimSpace(request.GetString("prompt_file", s.defaults.PromptFile))
+	promptPath := strings.TrimSpace(request.GetString("prompt_path", s.defaults.PromptPath))
 	systemPromptAppend := strings.TrimSpace(request.GetString("system_prompt_append", ""))
 	outputInstructions := strings.TrimSpace(request.GetString("output_instructions", ""))
 	includeResponse := request.GetBool("include_response", false) || outputInstructions != ""
@@ -106,7 +113,7 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 		maxSteps = override
 	}
 
-	systemPrompt, err := s.buildSystemPrompt(promptFile, systemPromptAppend)
+	systemPrompt, err := s.buildSystemPrompt(promptPath, promptFile, systemPromptAppend)
 	if err != nil {
 		return s.failureResult(err, includeResponse), nil
 	}
@@ -128,19 +135,20 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 	return withSubAgentMeta(mcp.NewToolResultText("success"), "success", responseText), nil
 }
 
-func (s *subAgentServer) buildSystemPrompt(promptFile string, systemPromptAppend string) (string, error) {
+func (s *subAgentServer) buildSystemPrompt(promptPath string, promptFile string, systemPromptAppend string) (string, error) {
 	var sections []string
 
 	if s.defaults.SystemPrompt != "" {
 		sections = append(sections, strings.TrimSpace(s.defaults.SystemPrompt))
 	}
 
-	if promptFile != "" {
-		content, err := os.ReadFile(promptFile)
+	promptSource := resolvePromptSource(promptPath, promptFile)
+	if promptSource != "" {
+		promptSections, err := loadPromptSections(promptSource)
 		if err != nil {
-			return "", fmt.Errorf("failed to read prompt_file %q: %w", promptFile, err)
+			return "", err
 		}
-		sections = append(sections, strings.TrimSpace(string(content)))
+		sections = append(sections, promptSections...)
 	}
 
 	if systemPromptAppend != "" {
@@ -243,6 +251,14 @@ func parseSubAgentConfig(options map[string]any) (subAgentConfig, error) {
 		cfg.PromptFile = strings.TrimSpace(value)
 	}
 
+	if promptPath, ok := options["prompt_path"]; ok {
+		value, ok := promptPath.(string)
+		if !ok {
+			return subAgentConfig{}, fmt.Errorf("prompt_path must be a string")
+		}
+		cfg.PromptPath = strings.TrimSpace(value)
+	}
+
 	if systemPrompt, ok := options["system_prompt"]; ok {
 		value, ok := systemPrompt.(string)
 		if !ok {
@@ -293,6 +309,105 @@ func parsePositiveInt(value any, field string) (int, error) {
 		return int(v), nil
 	default:
 		return 0, fmt.Errorf("%s must be a positive integer", field)
+	}
+}
+
+func resolvePromptSource(promptPath string, promptFile string) string {
+	if promptFile != "" {
+		if promptPath != "" && !filepath.IsAbs(promptFile) {
+			return filepath.Join(promptPath, promptFile)
+		}
+		return promptFile
+	}
+
+	return promptPath
+}
+
+func loadPromptSections(promptSource string) ([]string, error) {
+	info, err := os.Stat(promptSource)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read prompt source %q: %w", promptSource, err)
+	}
+
+	if !info.IsDir() {
+		content, err := os.ReadFile(promptSource)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read prompt_file %q: %w", promptSource, err)
+		}
+		return []string{strings.TrimSpace(string(content))}, nil
+	}
+
+	promptFiles, err := listPromptFiles(promptSource)
+	if err != nil {
+		return nil, err
+	}
+	if len(promptFiles) == 0 {
+		return nil, fmt.Errorf("prompt_path %q does not contain any prompt files", promptSource)
+	}
+
+	sections := make([]string, 0, len(promptFiles))
+	for _, promptFile := range promptFiles {
+		content, err := os.ReadFile(promptFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read prompt file %q from prompt_path %q: %w", promptFile, promptSource, err)
+		}
+
+		relativePath, err := filepath.Rel(promptSource, promptFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve prompt file %q relative to %q: %w", promptFile, promptSource, err)
+		}
+
+		trimmed := strings.TrimSpace(string(content))
+		if trimmed == "" {
+			continue
+		}
+
+		sections = append(sections, fmt.Sprintf("Prompt file: %s\n\n%s", filepath.ToSlash(relativePath), trimmed))
+	}
+
+	if len(sections) == 0 {
+		return nil, fmt.Errorf("prompt_path %q does not contain any non-empty prompt files", promptSource)
+	}
+
+	return sections, nil
+}
+
+func listPromptFiles(promptDir string) ([]string, error) {
+	var promptFiles []string
+
+	err := filepath.WalkDir(promptDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.IsDir() {
+			if path != promptDir && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		if strings.HasPrefix(d.Name(), ".") || !isPromptFile(path) {
+			return nil
+		}
+
+		promptFiles = append(promptFiles, path)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to walk prompt_path %q: %w", promptDir, err)
+	}
+
+	sort.Strings(promptFiles)
+	return promptFiles, nil
+}
+
+func isPromptFile(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".markdown", ".txt":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -361,11 +476,11 @@ func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) 
 const subAgentDescription = `Runs an isolated nested MCPHost agent with a fresh prompt context.
 
 - Use this to delegate bounded work to a sub-agent without polluting the parent agent's context window
-- The sub-agent starts from a fresh conversation and can optionally load a markdown preprompt file
+- The sub-agent starts from a fresh conversation and can optionally load a prompt file or prompt directory
 - By default the tool only returns "success" or "failure"
 - Set include_response=true or provide output_instructions when the parent agent explicitly needs the sub-agent's final output
 
 Common uses:
 - Execute a self-contained research or implementation task in a limited prompt context
-- Give the sub-agent its own markdown preprompt file via the server's prompt_file option
+- Give the sub-agent its own prompt file via prompt_file, or a prompt library directory via prompt_path
 - Add per-call context or output-format requirements without changing the shared preprompt`
