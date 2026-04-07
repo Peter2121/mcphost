@@ -106,3 +106,77 @@ mcpServers:
 		}
 	}
 }
+
+func TestLoadAndValidateConfigPreservesHyphenatedKeys(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "test-config.yaml")
+
+	configContent := `
+mcpServers:
+  fs:
+    type: builtin
+    name: fs
+model: "openai/gpt-4"
+max-steps: 7
+system-prompt: "You are a test prompt."
+provider-api-key: "sk-test-key"
+provider-url: "https://example.invalid/v1"
+no-exit: true
+max-tokens: 2048
+top-p: 0.5
+top-k: 12
+stop-sequences: ["DONE"]
+tls-skip-verify: true
+`
+
+	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		t.Fatalf("Failed to write test config: %v", err)
+	}
+
+	viper.Reset()
+	rawContent, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("Failed to read config file: %v", err)
+	}
+
+	viper.SetConfigType("yaml")
+	if err := viper.ReadConfig(strings.NewReader(string(rawContent))); err != nil {
+		t.Fatalf("Viper failed to read config: %v", err)
+	}
+
+	cfg, err := LoadAndValidateConfig()
+	if err != nil {
+		t.Fatalf("Failed to load and validate config: %v", err)
+	}
+
+	if cfg.MaxSteps != 7 {
+		t.Fatalf("Expected max-steps=7, got %d", cfg.MaxSteps)
+	}
+	if cfg.SystemPrompt != "You are a test prompt." {
+		t.Fatalf("Expected system-prompt to be preserved, got %q", cfg.SystemPrompt)
+	}
+	if cfg.ProviderAPIKey != "sk-test-key" {
+		t.Fatalf("Expected provider-api-key to be preserved, got %q", cfg.ProviderAPIKey)
+	}
+	if cfg.ProviderURL != "https://example.invalid/v1" {
+		t.Fatalf("Expected provider-url to be preserved, got %q", cfg.ProviderURL)
+	}
+	if !cfg.NoExit {
+		t.Fatal("Expected no-exit=true")
+	}
+	if cfg.MaxTokens != 2048 {
+		t.Fatalf("Expected max-tokens=2048, got %d", cfg.MaxTokens)
+	}
+	if cfg.TopP == nil || *cfg.TopP != 0.5 {
+		t.Fatalf("Expected top-p=0.5, got %#v", cfg.TopP)
+	}
+	if cfg.TopK == nil || *cfg.TopK != 12 {
+		t.Fatalf("Expected top-k=12, got %#v", cfg.TopK)
+	}
+	if len(cfg.StopSequences) != 1 || cfg.StopSequences[0] != "DONE" {
+		t.Fatalf("Expected stop-sequences to be preserved, got %#v", cfg.StopSequences)
+	}
+	if !cfg.TLSSkipVerify {
+		t.Fatal("Expected tls-skip-verify=true")
+	}
+}

@@ -15,20 +15,20 @@ import (
 // local (stdio), remote (StreamableHTTP/SSE), and builtin (in-process) server types.
 // It maintains backward compatibility with legacy configuration formats.
 type MCPServerConfig struct {
-	Type          string            `json:"type"`
-	Command       []string          `json:"command,omitempty"`
-	Environment   map[string]string `json:"environment,omitempty"`
-	URL           string            `json:"url,omitempty"`
-	Name          string            `json:"name,omitempty"`    // For builtin servers
-	Options       map[string]any    `json:"options,omitempty"` // For builtin servers
-	AllowedTools  []string          `json:"allowedTools,omitempty" yaml:"allowedTools,omitempty"`
-	ExcludedTools []string          `json:"excludedTools,omitempty" yaml:"excludedTools,omitempty"`
+	Type          string            `json:"type" yaml:"type" mapstructure:"type"`
+	Command       []string          `json:"command,omitempty" yaml:"command,omitempty" mapstructure:"command"`
+	Environment   map[string]string `json:"environment,omitempty" yaml:"environment,omitempty" mapstructure:"environment"`
+	URL           string            `json:"url,omitempty" yaml:"url,omitempty" mapstructure:"url"`
+	Name          string            `json:"name,omitempty" yaml:"name,omitempty" mapstructure:"name"`          // For builtin servers
+	Options       map[string]any    `json:"options,omitempty" yaml:"options,omitempty" mapstructure:"options"` // For builtin servers
+	AllowedTools  []string          `json:"allowedTools,omitempty" yaml:"allowedTools,omitempty" mapstructure:"allowedTools"`
+	ExcludedTools []string          `json:"excludedTools,omitempty" yaml:"excludedTools,omitempty" mapstructure:"excludedTools"`
 
 	// Legacy fields for backward compatibility
-	Transport string         `json:"transport,omitempty"`
-	Args      []string       `json:"args,omitempty"`
-	Env       map[string]any `json:"env,omitempty"`
-	Headers   []string       `json:"headers,omitempty"`
+	Transport string         `json:"transport,omitempty" yaml:"transport,omitempty" mapstructure:"transport"`
+	Args      []string       `json:"args,omitempty" yaml:"args,omitempty" mapstructure:"args"`
+	Env       map[string]any `json:"env,omitempty" yaml:"env,omitempty" mapstructure:"env"`
+	Headers   []string       `json:"headers,omitempty" yaml:"headers,omitempty" mapstructure:"headers"`
 }
 
 // UnmarshalJSON handles both new and legacy config formats for backward compatibility.
@@ -107,54 +107,54 @@ func (s *MCPServerConfig) UnmarshalJSON(data []byte) error {
 // AdaptiveColor represents a color that adapts to light and dark themes.
 // Either light or dark can be specified, or both for theme-aware coloring.
 type AdaptiveColor struct {
-	Light string `json:"light,omitempty" yaml:"light,omitempty"`
-	Dark  string `json:"dark,omitempty" yaml:"dark,omitempty"`
+	Light string `json:"light,omitempty" yaml:"light,omitempty" mapstructure:"light"`
+	Dark  string `json:"dark,omitempty" yaml:"dark,omitempty" mapstructure:"dark"`
 }
 
 // Theme defines the color scheme for the application UI with adaptive colors
 // that support both light and dark modes.
 type Theme struct {
-	Primary     AdaptiveColor `json:"primary" yaml:"primary"`
-	Secondary   AdaptiveColor `json:"secondary" yaml:"secondary"`
-	Success     AdaptiveColor `json:"success" yaml:"success"`
-	Warning     AdaptiveColor `json:"warning" yaml:"warning"`
-	Error       AdaptiveColor `json:"error" yaml:"error"`
-	Info        AdaptiveColor `json:"info" yaml:"info"`
-	Text        AdaptiveColor `json:"text" yaml:"text"`
-	Muted       AdaptiveColor `json:"muted" yaml:"muted"`
-	VeryMuted   AdaptiveColor `json:"very-muted" yaml:"very-muted"`
-	Background  AdaptiveColor `json:"background" yaml:"background"`
-	Border      AdaptiveColor `json:"border" yaml:"border"`
-	MutedBorder AdaptiveColor `json:"muted-border" yaml:"muted-border"`
-	System      AdaptiveColor `json:"system" yaml:"system"`
-	Tool        AdaptiveColor `json:"tool" yaml:"tool"`
-	Accent      AdaptiveColor `json:"accent" yaml:"accent"`
-	Highlight   AdaptiveColor `json:"highlight" yaml:"highlight"`
+	Primary     AdaptiveColor `json:"primary" yaml:"primary" mapstructure:"primary"`
+	Secondary   AdaptiveColor `json:"secondary" yaml:"secondary" mapstructure:"secondary"`
+	Success     AdaptiveColor `json:"success" yaml:"success" mapstructure:"success"`
+	Warning     AdaptiveColor `json:"warning" yaml:"warning" mapstructure:"warning"`
+	Error       AdaptiveColor `json:"error" yaml:"error" mapstructure:"error"`
+	Info        AdaptiveColor `json:"info" yaml:"info" mapstructure:"info"`
+	Text        AdaptiveColor `json:"text" yaml:"text" mapstructure:"text"`
+	Muted       AdaptiveColor `json:"muted" yaml:"muted" mapstructure:"muted"`
+	VeryMuted   AdaptiveColor `json:"very-muted" yaml:"very-muted" mapstructure:"very-muted"`
+	Background  AdaptiveColor `json:"background" yaml:"background" mapstructure:"background"`
+	Border      AdaptiveColor `json:"border" yaml:"border" mapstructure:"border"`
+	MutedBorder AdaptiveColor `json:"muted-border" yaml:"muted-border" mapstructure:"muted-border"`
+	System      AdaptiveColor `json:"system" yaml:"system" mapstructure:"system"`
+	Tool        AdaptiveColor `json:"tool" yaml:"tool" mapstructure:"tool"`
+	Accent      AdaptiveColor `json:"accent" yaml:"accent" mapstructure:"accent"`
+	Highlight   AdaptiveColor `json:"highlight" yaml:"highlight" mapstructure:"highlight"`
 }
 
 // MarkdownTheme defines the color scheme for markdown rendering with syntax
 // highlighting support and adaptive colors for light and dark modes.
 type MarkdownTheme struct {
-	Text    AdaptiveColor `json:"text" yaml:"text"`
-	Muted   AdaptiveColor `json:"muted" yaml:"muted"`
-	Heading AdaptiveColor `json:"heading" yaml:"heading"`
-	Emph    AdaptiveColor `json:"emph" yaml:"emph"`
-	Strong  AdaptiveColor `json:"strong" yaml:"strong"`
-	Link    AdaptiveColor `json:"link" yaml:"link"`
-	Code    AdaptiveColor `json:"code" yaml:"code"`
-	Error   AdaptiveColor `json:"error" yaml:"error"`
-	Keyword AdaptiveColor `json:"keyword" yaml:"keyword"`
-	String  AdaptiveColor `json:"string" yaml:"string"`
-	Number  AdaptiveColor `json:"number" yaml:"number"`
-	Comment AdaptiveColor `json:"comment" yaml:"comment"`
+	Text    AdaptiveColor `json:"text" yaml:"text" mapstructure:"text"`
+	Muted   AdaptiveColor `json:"muted" yaml:"muted" mapstructure:"muted"`
+	Heading AdaptiveColor `json:"heading" yaml:"heading" mapstructure:"heading"`
+	Emph    AdaptiveColor `json:"emph" yaml:"emph" mapstructure:"emph"`
+	Strong  AdaptiveColor `json:"strong" yaml:"strong" mapstructure:"strong"`
+	Link    AdaptiveColor `json:"link" yaml:"link" mapstructure:"link"`
+	Code    AdaptiveColor `json:"code" yaml:"code" mapstructure:"code"`
+	Error   AdaptiveColor `json:"error" yaml:"error" mapstructure:"error"`
+	Keyword AdaptiveColor `json:"keyword" yaml:"keyword" mapstructure:"keyword"`
+	String  AdaptiveColor `json:"string" yaml:"string" mapstructure:"string"`
+	Number  AdaptiveColor `json:"number" yaml:"number" mapstructure:"number"`
+	Comment AdaptiveColor `json:"comment" yaml:"comment" mapstructure:"comment"`
 }
 
 // SkillsConfig controls discovery and filtering of agent skills.
 type SkillsConfig struct {
-	Enabled        *bool    `json:"enabled,omitempty" yaml:"enabled,omitempty"`
-	AllowedSkills  []string `json:"allowedSkills,omitempty" yaml:"allowedSkills,omitempty"`
-	ExcludedSkills []string `json:"excludedSkills,omitempty" yaml:"excludedSkills,omitempty"`
-	Locations      []string `json:"locations,omitempty" yaml:"locations,omitempty"`
+	Enabled        *bool    `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
+	AllowedSkills  []string `json:"allowedSkills,omitempty" yaml:"allowedSkills,omitempty" mapstructure:"allowedSkills"`
+	ExcludedSkills []string `json:"excludedSkills,omitempty" yaml:"excludedSkills,omitempty" mapstructure:"excludedSkills"`
+	Locations      []string `json:"locations,omitempty" yaml:"locations,omitempty" mapstructure:"locations"`
 }
 
 // EnabledValue reports whether skill discovery is enabled. Skills default to enabled.
@@ -171,29 +171,29 @@ func (s SkillsConfig) IsConfigured() bool {
 // model settings, UI preferences, and API credentials. It supports both command-line
 // flags and configuration file settings.
 type Config struct {
-	MCPServers     map[string]MCPServerConfig `json:"mcpServers" yaml:"mcpServers"`
-	Skills         SkillsConfig               `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Model          string                     `json:"model,omitempty" yaml:"model,omitempty"`
-	MaxSteps       int                        `json:"max-steps,omitempty" yaml:"max-steps,omitempty"`
-	Debug          bool                       `json:"debug,omitempty" yaml:"debug,omitempty"`
-	Compact        bool                       `json:"compact,omitempty" yaml:"compact,omitempty"`
-	SystemPrompt   string                     `json:"system-prompt,omitempty" yaml:"system-prompt,omitempty"`
-	ProviderAPIKey string                     `json:"provider-api-key,omitempty" yaml:"provider-api-key,omitempty"`
-	ProviderURL    string                     `json:"provider-url,omitempty" yaml:"provider-url,omitempty"`
-	Prompt         string                     `json:"prompt,omitempty" yaml:"prompt,omitempty"`
-	NoExit         bool                       `json:"no-exit,omitempty" yaml:"no-exit,omitempty"`
-	Stream         *bool                      `json:"stream,omitempty" yaml:"stream,omitempty"`
-	Theme          any                        `json:"theme" yaml:"theme"`
-	MarkdownTheme  any                        `json:"markdown-theme" yaml:"markdown-theme"`
+	MCPServers     map[string]MCPServerConfig `json:"mcpServers" yaml:"mcpServers" mapstructure:"mcpServers"`
+	Skills         SkillsConfig               `json:"skills,omitempty" yaml:"skills,omitempty" mapstructure:"skills"`
+	Model          string                     `json:"model,omitempty" yaml:"model,omitempty" mapstructure:"model"`
+	MaxSteps       int                        `json:"max-steps,omitempty" yaml:"max-steps,omitempty" mapstructure:"max-steps"`
+	Debug          bool                       `json:"debug,omitempty" yaml:"debug,omitempty" mapstructure:"debug"`
+	Compact        bool                       `json:"compact,omitempty" yaml:"compact,omitempty" mapstructure:"compact"`
+	SystemPrompt   string                     `json:"system-prompt,omitempty" yaml:"system-prompt,omitempty" mapstructure:"system-prompt"`
+	ProviderAPIKey string                     `json:"provider-api-key,omitempty" yaml:"provider-api-key,omitempty" mapstructure:"provider-api-key"`
+	ProviderURL    string                     `json:"provider-url,omitempty" yaml:"provider-url,omitempty" mapstructure:"provider-url"`
+	Prompt         string                     `json:"prompt,omitempty" yaml:"prompt,omitempty" mapstructure:"prompt"`
+	NoExit         bool                       `json:"no-exit,omitempty" yaml:"no-exit,omitempty" mapstructure:"no-exit"`
+	Stream         *bool                      `json:"stream,omitempty" yaml:"stream,omitempty" mapstructure:"stream"`
+	Theme          any                        `json:"theme" yaml:"theme" mapstructure:"theme"`
+	MarkdownTheme  any                        `json:"markdown-theme" yaml:"markdown-theme" mapstructure:"markdown-theme"`
 	// Model generation parameters
-	MaxTokens     int      `json:"max-tokens,omitempty" yaml:"max-tokens,omitempty"`
-	Temperature   *float32 `json:"temperature,omitempty" yaml:"temperature,omitempty"`
-	TopP          *float32 `json:"top-p,omitempty" yaml:"top-p,omitempty"`
-	TopK          *int32   `json:"top-k,omitempty" yaml:"top-k,omitempty"`
-	StopSequences []string `json:"stop-sequences,omitempty" yaml:"stop-sequences,omitempty"`
+	MaxTokens     int      `json:"max-tokens,omitempty" yaml:"max-tokens,omitempty" mapstructure:"max-tokens"`
+	Temperature   *float32 `json:"temperature,omitempty" yaml:"temperature,omitempty" mapstructure:"temperature"`
+	TopP          *float32 `json:"top-p,omitempty" yaml:"top-p,omitempty" mapstructure:"top-p"`
+	TopK          *int32   `json:"top-k,omitempty" yaml:"top-k,omitempty" mapstructure:"top-k"`
+	StopSequences []string `json:"stop-sequences,omitempty" yaml:"stop-sequences,omitempty" mapstructure:"stop-sequences"`
 
 	// TLS configuration
-	TLSSkipVerify bool `json:"tls-skip-verify,omitempty" yaml:"tls-skip-verify,omitempty"`
+	TLSSkipVerify bool `json:"tls-skip-verify,omitempty" yaml:"tls-skip-verify,omitempty" mapstructure:"tls-skip-verify"`
 }
 
 // GetTransportType returns the transport type for the server config, mapping
