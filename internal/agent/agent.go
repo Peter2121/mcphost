@@ -11,6 +11,7 @@ import (
 
 	"github.com/mark3labs/mcphost/internal/config"
 	"github.com/mark3labs/mcphost/internal/models"
+	"github.com/mark3labs/mcphost/internal/skills"
 	"github.com/mark3labs/mcphost/internal/tools"
 )
 
@@ -46,6 +47,7 @@ type ToolCallContentHandler func(content string)
 // It manages the interaction between an LLM and various tools through the MCP protocol.
 type Agent struct {
 	toolManager      *tools.MCPToolManager
+	skillManager     *skills.Manager
 	fantasyAgent     fantasy.Agent
 	model            fantasy.LanguageModel
 	providerCloser   io.Closer // optional cleanup for providers like kronk
@@ -68,6 +70,16 @@ type GenerateWithLoopResult struct {
 
 // NewAgent creates a new Agent with MCP tool integration and streaming support.
 func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
+	mcpConfig := agentConfig.MCPConfig
+	if mcpConfig == nil {
+		mcpConfig = &config.Config{MCPServers: map[string]config.MCPServerConfig{}}
+	}
+
+	skillManager, err := skills.NewManager(mcpConfig.Skills)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load agent skills: %w", err)
+	}
+
 	// Create the LLM provider via fantasy
 	providerResult, err := models.CreateProvider(ctx, agentConfig.ModelConfig)
 	if err != nil {
@@ -82,21 +94,23 @@ func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
 		toolManager.SetDebugLogger(agentConfig.DebugLogger)
 	}
 
-	if err := toolManager.LoadTools(ctx, agentConfig.MCPConfig); err != nil {
+	if err := toolManager.LoadTools(ctx, mcpConfig); err != nil {
 		return nil, fmt.Errorf("failed to load MCP tools: %v", err)
 	}
 
 	// Build fantasy agent options
 	var agentOpts []fantasy.AgentOption
+	systemPrompt := joinPromptSections(agentConfig.SystemPrompt, skillManager.PromptSection())
 
-	if agentConfig.SystemPrompt != "" {
-		agentOpts = append(agentOpts, fantasy.WithSystemPrompt(agentConfig.SystemPrompt))
+	if systemPrompt != "" {
+		agentOpts = append(agentOpts, fantasy.WithSystemPrompt(systemPrompt))
 	}
 
 	// Register all MCP tools with the fantasy agent
-	mcpTools := toolManager.GetTools()
-	if len(mcpTools) > 0 {
-		agentOpts = append(agentOpts, fantasy.WithTools(mcpTools...))
+	allTools := append([]fantasy.AgentTool{}, toolManager.GetTools()...)
+	allTools = append(allTools, skillManager.Tools()...)
+	if len(allTools) > 0 {
+		agentOpts = append(agentOpts, fantasy.WithTools(allTools...))
 	}
 
 	// Set max steps as stop condition
@@ -119,11 +133,12 @@ func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
 
 	return &Agent{
 		toolManager:      toolManager,
+		skillManager:     skillManager,
 		fantasyAgent:     fantasyAgent,
 		model:            providerResult.Model,
 		providerCloser:   providerResult.Closer,
 		maxSteps:         agentConfig.MaxSteps,
-		systemPrompt:     agentConfig.SystemPrompt,
+		systemPrompt:     systemPrompt,
 		loadingMessage:   providerResult.Message,
 		providerType:     providerType,
 		streamingEnabled: agentConfig.StreamingEnabled,
@@ -380,7 +395,31 @@ func extractMCPContentText(result string) string {
 
 // GetTools returns the list of available tools loaded in the agent.
 func (a *Agent) GetTools() []fantasy.AgentTool {
-	return a.toolManager.GetTools()
+	tools := append([]fantasy.AgentTool{}, a.toolManager.GetTools()...)
+	if a.skillManager != nil {
+		tools = append(tools, a.skillManager.Tools()...)
+	}
+	return tools
+}
+
+// GetAvailableSkillNames returns the names of all discovered skills in stable order.
+func (a *Agent) GetAvailableSkillNames() []string {
+	if a.skillManager == nil {
+		return nil
+	}
+	return a.skillManager.SkillNames()
+}
+
+func joinPromptSections(parts ...string) string {
+	filtered := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			filtered = append(filtered, trimmed)
+		}
+	}
+
+	return strings.Join(filtered, "\n\n")
 }
 
 // GetLoadingMessage returns the loading message from provider creation.

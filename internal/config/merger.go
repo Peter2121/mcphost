@@ -18,7 +18,10 @@ func MergeConfigs(baseConfig *Config, scriptConfig *Config) *Config {
 		merged.MCPServers = scriptConfig.MCPServers
 	}
 
-	// Add other merge logic as needed for future config fields
+	if scriptConfig.Skills.IsConfigured() {
+		merged.Skills = scriptConfig.Skills
+	}
+
 	return &merged
 }
 

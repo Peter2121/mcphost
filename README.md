@@ -14,6 +14,7 @@ Discuss the Project on [Discord](https://discord.gg/RqSS2NQVsY)
 - [SDK Usage](#sdk-usage-)
 - [Configuration](#configuration-)
   - [MCP Servers](#mcp-servers)
+  - [Agent Skills](#agent-skills)
   - [Environment Variable Substitution](#environment-variable-substitution)
   - [Simplified Configuration Schema](#simplified-configuration-schema)
   - [Tool Filtering](#tool-filtering)
@@ -64,6 +65,7 @@ Currently supports:
 - **Script mode** for executable YAML-based automation scripts
 - Support for multiple concurrent MCP servers
 - **Tool filtering** with `allowedTools` and `excludedTools` per server
+- **Agent skill discovery and progressive loading** with global skill filtering
 - Dynamic tool discovery and integration
 - Tool calling capabilities across all supported models
 - Configurable MCP server locations and arguments
@@ -186,6 +188,33 @@ MCPHost will automatically create a configuration file in your home directory if
 
 You can also specify a custom location using the `--config` flag.
 
+### Agent Skills
+
+MCPHost supports the open Agent Skills format used by GitHub Copilot and other skills-compatible agents.
+
+Skills are discovered from:
+- **Project skills**: `.github/skills/`, `.claude/skills/`, `.agents/skills/`
+- **Personal skills**: `~/.copilot/skills/`, `~/.claude/skills/`, `~/.agents/skills/`
+
+At startup MCPHost injects discovered skill metadata into the system prompt and exposes a `load_skill` tool so the model can progressively load a skill's full `SKILL.md` instructions and any referenced local resources only when needed.
+
+```json
+{
+  "skills": {
+    "enabled": true,
+    "allowedSkills": ["btca-cli"],
+    "locations": ["./custom-skills"]
+  }
+}
+```
+
+- `enabled`: (Optional) disable all skill discovery when set to `false`
+- `allowedSkills`: (Optional) whitelist of skill names to expose
+- `excludedSkills`: (Optional) blacklist of skill names to hide
+- `locations`: (Optional) additional project-relative or absolute skill directories to scan
+
+**Note**: `allowedSkills` and `excludedSkills` are mutually exclusive.
+
 ### Environment Variable Substitution
 
 MCPHost supports environment variable substitution in both config files and script frontmatter using the syntax:
@@ -230,6 +259,10 @@ MCPHost now supports a simplified configuration schema with three server types:
 For local MCP servers that run commands on your machine:
 ```json
 {
+  "skills": {
+    "enabled": true,
+    "allowedSkills": ["btca-cli"]
+  },
   "mcpServers": {
     "filesystem": {
       "type": "local",
@@ -844,6 +877,10 @@ All command-line flags can be configured via the config file. MCPHost will look 
 
 Example config file (`~/.mcphost.yml`):
 ```yaml
+skills:
+  enabled: true
+  allowedSkills: ["btca-cli"]
+
 # MCP Servers - New Simplified Format
 mcpServers:
   filesystem-local:

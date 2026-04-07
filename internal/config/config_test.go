@@ -205,6 +205,20 @@ func TestConfig_Validate(t *testing.T) {
 	}
 }
 
+func TestConfig_ValidateSkillsFiltering(t *testing.T) {
+	cfg := &Config{
+		Skills: SkillsConfig{
+			AllowedSkills:  []string{"alpha"},
+			ExcludedSkills: []string{"beta"},
+		},
+	}
+
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "allowedSkills and excludedSkills are mutually exclusive") {
+		t.Fatalf("expected mutual exclusivity error, got %v", err)
+	}
+}
+
 func TestEnsureConfigExists(t *testing.T) {
 	// Create a temporary directory for testing
 	tempDir, err := os.MkdirTemp("", "mcphost_config_test")
@@ -242,6 +256,7 @@ func TestEnsureConfigExists(t *testing.T) {
 	expectedSections := []string{
 		"# MCPHost Configuration File",
 		"mcpServers:",
+		"# Agent Skills configuration",
 		"# Local MCP servers",
 		"# Builtin MCP servers",
 		"# Remote MCP servers",
