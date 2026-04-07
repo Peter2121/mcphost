@@ -31,9 +31,11 @@ type subAgentServer struct {
 	hostConfig  *config.Config
 	defaults    subAgentConfig
 	runner      subAgentRunner
+	logf        subAgentLogFunc
 }
 
 type subAgentRunner func(ctx context.Context, cfg *config.Config, prompt string) (string, error)
+type subAgentLogFunc func(format string, args ...any)
 
 // NewSubAgentServer creates a builtin MCP server that can run nested mcphost agents
 // with a fresh prompt context and an optional markdown preprompt file.
@@ -52,6 +54,7 @@ func NewSubAgentServer(options map[string]any, model fantasy.LanguageModel, host
 		hostConfig:  hostConfig,
 		defaults:    defaults,
 		runner:      runSubAgentProcess,
+		logf:        defaultSubAgentLogf,
 	}
 
 	if subAgent.modelString == "" {
@@ -123,10 +126,13 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 		return s.failureResult(err, includeResponse), nil
 	}
 
+	s.logTask("starting", task, nil)
 	responseText, err := s.runner(ctx, childConfig, buildSubAgentPrompt(task, contextText, outputInstructions))
 	if err != nil {
+		s.logTask("failed", task, err)
 		return s.failureResult(fmt.Errorf("sub-agent execution failed: %w", err), includeResponse), nil
 	}
+	s.logTask("completed", task, nil)
 
 	if includeResponse {
 		return withSubAgentMeta(mcp.NewToolResultText(responseText), "success", responseText), nil
@@ -428,6 +434,37 @@ func deriveModelString(hostConfig *config.Config, model fantasy.LanguageModel) s
 	return provider + "/" + modelName
 }
 
+func defaultSubAgentLogf(format string, args ...any) {
+	_, _ = fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+func (s *subAgentServer) logTask(status string, task string, err error) {
+	if s == nil || s.logf == nil {
+		return
+	}
+
+	summary := summarizeSubAgentTask(task)
+	if err != nil {
+		s.logf("[subagent] %s: %s (%v)", status, summary, err)
+		return
+	}
+
+	s.logf("[subagent] %s: %s", status, summary)
+}
+
+func summarizeSubAgentTask(task string) string {
+	const maxLen = 120
+
+	collapsed := strings.Join(strings.Fields(task), " ")
+	if collapsed == "" {
+		return "<empty task>"
+	}
+	if len(collapsed) <= maxLen {
+		return collapsed
+	}
+	return collapsed[:maxLen-3] + "..."
+}
+
 func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
 	configFile, err := os.CreateTemp("", "mcphost-subagent-*.json")
 	if err != nil {
@@ -455,6 +492,8 @@ func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, executablePath, "--config", configPath, "--quiet", "--prompt", prompt)
+	// Keep nested prompt-mode runs isolated from the parent terminal session.
+	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	cmd.Env = os.Environ()

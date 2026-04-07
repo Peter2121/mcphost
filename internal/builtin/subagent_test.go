@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,6 +191,97 @@ func TestSubAgentRunCanReturnRequestedOutput(t *testing.T) {
 	}
 	if !strings.Contains(capturedPrompt, "Output requirements:\nReturn compact JSON only.") {
 		t.Fatalf("Expected output instructions in prompt, got %q", capturedPrompt)
+	}
+}
+
+func TestSubAgentRunLogsTaskLifecycle(t *testing.T) {
+	t.Parallel()
+
+	var logs []string
+	subAgent := &subAgentServer{
+		modelString: "stub/stub-model",
+		defaults:    subAgentConfig{MaxSteps: defaultSubAgentMaxSteps},
+		hostConfig:  &config.Config{Model: "stub/stub-model"},
+		logf: func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+			return "ok", nil
+		},
+	}
+
+	request := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "run",
+			Arguments: map[string]any{
+				"task": "Investigate why nested agents terminate unexpectedly and report the current status back to the caller.",
+			},
+		},
+	}
+
+	result, err := subAgent.executeRun(context.Background(), request)
+	if err != nil {
+		t.Fatalf("executeRun failed: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("Expected success result")
+	}
+
+	if len(logs) != 2 {
+		t.Fatalf("Expected two lifecycle log lines, got %d: %#v", len(logs), logs)
+	}
+	if !strings.Contains(logs[0], "[subagent] starting: Investigate why nested agents terminate unexpectedly") {
+		t.Fatalf("Expected start log to summarize task, got %q", logs[0])
+	}
+	if !strings.Contains(logs[1], "[subagent] completed: Investigate why nested agents terminate unexpectedly") {
+		t.Fatalf("Expected completion log to summarize task, got %q", logs[1])
+	}
+	if len(logs[0]) > len("[subagent] starting: ")+120 {
+		t.Fatalf("Expected summarized task log to be truncated, got %q", logs[0])
+	}
+}
+
+func TestSubAgentRunLogsTaskFailure(t *testing.T) {
+	t.Parallel()
+
+	var logs []string
+	subAgent := &subAgentServer{
+		modelString: "stub/stub-model",
+		defaults:    subAgentConfig{MaxSteps: defaultSubAgentMaxSteps},
+		hostConfig:  &config.Config{Model: "stub/stub-model"},
+		logf: func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		},
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+			return "", fmt.Errorf("child exited early")
+		},
+	}
+
+	request := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "run",
+			Arguments: map[string]any{
+				"task": "Inspect the workspace",
+			},
+		},
+	}
+
+	result, err := subAgent.executeRun(context.Background(), request)
+	if err != nil {
+		t.Fatalf("executeRun failed: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("Expected error result")
+	}
+
+	if len(logs) != 2 {
+		t.Fatalf("Expected two lifecycle log lines, got %d: %#v", len(logs), logs)
+	}
+	if !strings.Contains(logs[0], "[subagent] starting: Inspect the workspace") {
+		t.Fatalf("Expected start log, got %q", logs[0])
+	}
+	if !strings.Contains(logs[1], "[subagent] failed: Inspect the workspace (child exited early)") {
+		t.Fatalf("Expected failure log, got %q", logs[1])
 	}
 }
 
