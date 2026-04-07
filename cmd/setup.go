@@ -183,6 +183,25 @@ func DisplayDebugConfig(cli *ui.CLI, mcpAgent *agent.Agent, mcpConfig *config.Co
 		debugConfig["stop-sequences"] = stopSeqs
 	}
 
+	if mcpConfig.Skills.IsConfigured() || len(mcpAgent.GetAvailableSkillNames()) > 0 {
+		skillsInfo := map[string]any{
+			"enabled": mcpConfig.Skills.EnabledValue(),
+		}
+		if len(mcpConfig.Skills.AllowedSkills) > 0 {
+			skillsInfo["allowedSkills"] = mcpConfig.Skills.AllowedSkills
+		}
+		if len(mcpConfig.Skills.ExcludedSkills) > 0 {
+			skillsInfo["excludedSkills"] = mcpConfig.Skills.ExcludedSkills
+		}
+		if len(mcpConfig.Skills.Locations) > 0 {
+			skillsInfo["locations"] = mcpConfig.Skills.Locations
+		}
+		if names := mcpAgent.GetAvailableSkillNames(); len(names) > 0 {
+			skillsInfo["discovered"] = names
+		}
+		debugConfig["skills"] = skillsInfo
+	}
+
 	if viper.GetString("provider-api-key") != "" {
 		debugConfig["provider-api-key"] = "[SET]"
 	}

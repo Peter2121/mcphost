@@ -149,11 +149,30 @@ type MarkdownTheme struct {
 	Comment AdaptiveColor `json:"comment" yaml:"comment"`
 }
 
+// SkillsConfig controls discovery and filtering of agent skills.
+type SkillsConfig struct {
+	Enabled        *bool    `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	AllowedSkills  []string `json:"allowedSkills,omitempty" yaml:"allowedSkills,omitempty"`
+	ExcludedSkills []string `json:"excludedSkills,omitempty" yaml:"excludedSkills,omitempty"`
+	Locations      []string `json:"locations,omitempty" yaml:"locations,omitempty"`
+}
+
+// EnabledValue reports whether skill discovery is enabled. Skills default to enabled.
+func (s SkillsConfig) EnabledValue() bool {
+	return s.Enabled == nil || *s.Enabled
+}
+
+// IsConfigured reports whether any skill-specific configuration has been provided.
+func (s SkillsConfig) IsConfigured() bool {
+	return s.Enabled != nil || len(s.AllowedSkills) > 0 || len(s.ExcludedSkills) > 0 || len(s.Locations) > 0
+}
+
 // Config represents the complete application configuration including MCP servers,
 // model settings, UI preferences, and API credentials. It supports both command-line
 // flags and configuration file settings.
 type Config struct {
 	MCPServers     map[string]MCPServerConfig `json:"mcpServers" yaml:"mcpServers"`
+	Skills         SkillsConfig               `json:"skills,omitempty" yaml:"skills,omitempty"`
 	Model          string                     `json:"model,omitempty" yaml:"model,omitempty"`
 	MaxSteps       int                        `json:"max-steps,omitempty" yaml:"max-steps,omitempty"`
 	Debug          bool                       `json:"debug,omitempty" yaml:"debug,omitempty"`
@@ -214,6 +233,10 @@ func (s *MCPServerConfig) GetTransportType() string {
 // for each server type and that tool filters are used correctly. Returns an
 // error describing any validation failures.
 func (c *Config) Validate() error {
+	if len(c.Skills.AllowedSkills) > 0 && len(c.Skills.ExcludedSkills) > 0 {
+		return fmt.Errorf("skills: allowedSkills and excludedSkills are mutually exclusive")
+	}
+
 	for serverName, serverConfig := range c.MCPServers {
 		if len(serverConfig.AllowedTools) > 0 && len(serverConfig.ExcludedTools) > 0 {
 			return fmt.Errorf("server %s: allowedTools and excludedTools are mutually exclusive", serverName)
@@ -376,6 +399,16 @@ func createDefaultConfig(homeDir string) error {
 #   #   args: ["@modelcontextprotocol/server-filesystem", "/path"]
 #   #   env:
 #   #     MY_VAR: "value"
+
+# Agent Skills configuration (all optional)
+# Skills are discovered from:
+#   - Project: .github/skills, .claude/skills, .agents/skills
+#   - Personal: ~/.copilot/skills, ~/.claude/skills, ~/.agents/skills
+# skills:
+#   enabled: true
+#   allowedSkills: ["btca-cli"]
+#   # excludedSkills: ["legacy-workflow"]
+#   # locations: ["./custom-skills"]
 
 mcpServers:
 
