@@ -7,7 +7,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
 	"github.com/mark3labs/mcphost/internal/app"
+	"github.com/mark3labs/mcphost/internal/subagentstats"
+)
+
+const (
+	minWidthStatusRail = 100
+	statusRailWidth    = 26
+	maxTodoPanelLines  = 12
 )
 
 // appState represents the current state of the parent TUI model.
@@ -150,6 +158,21 @@ type AppModel struct {
 	// width and height track the terminal dimensions.
 	width  int
 	height int
+
+	// sessionStart is when the TUI session began (wall clock).
+	sessionStart time.Time
+
+	// stepInTokens / stepOutTokens accumulate per-LLM-round usage for the active user step.
+	stepInTokens  int
+	stepOutTokens int
+	lastLLMIn     int
+	lastLLMOut    int
+
+	// todoItems is the latest todo list from todo MCP tools (sticky panel).
+	todoItems []todoPanelItem
+
+	lastSubagentUsage *subagentstats.Payload
+	subagentWorking   bool
 }
 
 // --------------------------------------------------------------------------
@@ -211,11 +234,14 @@ func NewAppModel(appCtrl AppController, opts AppModelOptions) *AppModel {
 		usageTracker:   opts.UsageTracker,
 		width:          width,
 		height:         height,
+		sessionStart:   time.Now(),
 	}
 
 	// Wire up child components now that we have the concrete implementations.
-	m.input = NewInputComponent(width, "Enter your prompt (Type /help for commands, Ctrl+C to quit)", appCtrl)
-	m.stream = NewStreamComponent(opts.CompactMode, width, opts.ModelName)
+	m.input = NewInputComponent(m.mainColumnWidth(), "Enter your prompt (Type /help for commands, Ctrl+C to quit)", appCtrl)
+	m.stream = NewStreamComponent(opts.CompactMode, m.mainColumnWidth(), opts.ModelName)
+
+	m.applyLayoutWidths()
 
 	// Propagate initial height distribution to children.
 	m.distributeHeight()
@@ -277,14 +303,16 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.applyLayoutWidths()
+		mw := m.mainColumnWidth()
+		adj := tea.WindowSizeMsg{Width: mw, Height: msg.Height}
 		m.distributeHeight()
-		// Propagate to children.
 		if m.input != nil {
-			_, cmd := m.input.Update(msg)
+			_, cmd := m.input.Update(adj)
 			cmds = append(cmds, cmd)
 		}
 		if m.stream != nil {
-			_, cmd := m.stream.Update(msg)
+			_, cmd := m.stream.Update(adj)
 			cmds = append(cmds, cmd)
 		}
 
@@ -368,11 +396,29 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// and we must go back to stateWorking.
 		if msg.Show {
 			m.state = stateWorking
+			m.stepInTokens = 0
+			m.stepOutTokens = 0
+			m.lastLLMIn = 0
+			m.lastLLMOut = 0
+			m.lastSubagentUsage = nil
+			m.subagentWorking = false
 		}
 		if m.stream != nil {
 			_, cmd := m.stream.Update(msg)
 			cmds = append(cmds, cmd)
 		}
+
+	case app.LLMStepCompleteEvent:
+		in := int(msg.Usage.InputTokens)
+		out := int(msg.Usage.OutputTokens)
+		m.lastLLMIn, m.lastLLMOut = in, out
+		m.stepInTokens += in
+		m.stepOutTokens += out
+		theme := GetTheme()
+		line := lipgloss.NewStyle().
+			Foreground(theme.Muted).
+			Render(fmt.Sprintf("  LLM round · in: %d · out: %d · %s", in, out, msg.FinishReason))
+		cmds = append(cmds, tea.Println(line))
 
 	case app.StreamChunkEvent:
 		if m.stream != nil {
@@ -387,14 +433,27 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.printToolCall(msg))
 
 	case app.ToolExecutionEvent:
-		// Pass to stream component for execution spinner display.
+		if isSubagentRunTool(msg.ToolName) {
+			m.subagentWorking = msg.IsStarting
+		}
 		if m.stream != nil {
 			_, cmd := m.stream.Update(msg)
 			cmds = append(cmds, cmd)
 		}
 
 	case app.ToolResultEvent:
-		// Print tool result immediately to scrollback.
+		if isSubagentRunTool(msg.ToolName) {
+			m.subagentWorking = false
+			if u := subagentUsageFromToolMeta(msg.ResultMeta); u != nil {
+				m.lastSubagentUsage = u
+			}
+		}
+		if isTodoPrefixedTool(msg.ToolName) {
+			if items := parseTodoPanelItems(msg.ToolName, msg.ToolArgs, msg.Result); len(items) > 0 {
+				m.todoItems = items
+				m.distributeHeight()
+			}
+		}
 		cmds = append(cmds, m.printToolResult(msg))
 		// Start spinner again while waiting for the next LLM response.
 		if m.stream != nil {
@@ -432,29 +491,32 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.distributeHeight()
 
 	case app.StepCompleteEvent:
-		// Flush any remaining streamed text to scrollback, then reset stream
-		// and return to input state. Token usage is rendered as a sticky
-		// element in View() — the app layer has already updated the shared
-		// UsageTracker before sending this event.
 		cmds = append(cmds, m.flushStreamContent())
+		cmds = append(cmds, m.printStepFinalize(msg))
 		if m.stream != nil {
 			m.stream.Reset()
 		}
 		m.state = stateInput
 		m.canceling = false
+		m.stepInTokens = 0
+		m.stepOutTokens = 0
+		m.lastLLMIn = 0
+		m.lastLLMOut = 0
 
 	case app.StepCancelledEvent:
-		// User cancelled the step (double-ESC). Flush any partial content,
-		// cut off the response where it was, and return to input with no error.
 		cmds = append(cmds, m.flushStreamContent())
 		if m.stream != nil {
 			m.stream.Reset()
 		}
 		m.state = stateInput
 		m.canceling = false
+		m.stepInTokens = 0
+		m.stepOutTokens = 0
+		m.lastLLMIn = 0
+		m.lastLLMOut = 0
+		m.subagentWorking = false
 
 	case app.StepErrorEvent:
-		// Flush streamed text, print the error, reset stream, return to input.
 		cmds = append(cmds, m.flushStreamContent())
 		if msg.Err != nil {
 			cmds = append(cmds, m.printErrorResponse(msg))
@@ -464,6 +526,11 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.state = stateInput
 		m.canceling = false
+		m.stepInTokens = 0
+		m.stepOutTokens = 0
+		m.lastLLMIn = 0
+		m.lastLLMOut = 0
+		m.subagentWorking = false
 
 	default:
 		// Pass unrecognised messages to all children.
@@ -481,18 +548,18 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // View implements tea.Model. It renders the stacked layout:
-// stream region + [usage info] + separator + [queued messages] + input region.
+// stream + usage + separator + queue + todo panel + input, with an optional
+// status column on the right when the terminal is wide enough.
 func (m *AppModel) View() tea.View {
-	streamView := m.renderStream()
+	mw := m.mainColumnWidth()
+	streamView := lipgloss.NewStyle().Width(mw).Render(m.renderStream())
 	separator := m.renderSeparator()
 	inputView := m.renderInput()
 
 	parts := []string{streamView}
 
-	// Sticky usage info sits between the stream and separator so it is
-	// always visible at the bottom of the messages area and updates in place.
 	if usageView := m.renderUsageInfo(); usageView != "" {
-		parts = append(parts, usageView)
+		parts = append(parts, lipgloss.NewStyle().Width(mw).Render(usageView))
 	}
 
 	parts = append(parts, separator)
@@ -501,11 +568,22 @@ func (m *AppModel) View() tea.View {
 		parts = append(parts, queuedView)
 	}
 
+	if todoView := m.renderTodoPanel(mw); todoView != "" {
+		parts = append(parts, todoView)
+	}
+
 	parts = append(parts, inputView)
 
-	content := lipgloss.JoinVertical(lipgloss.Left, parts...)
-
-	return tea.NewView(content)
+	left := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	if !m.showStatusRail() {
+		return tea.NewView(left)
+	}
+	right := lipgloss.NewStyle().
+		Width(statusRailWidth).
+		MaxWidth(statusRailWidth).
+		Render(m.renderStatusRail())
+	row := lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
+	return tea.NewView(row)
 }
 
 // --------------------------------------------------------------------------
@@ -548,19 +626,19 @@ func (m *AppModel) renderSeparator() string {
 	theme := GetTheme()
 	lineStyle := lipgloss.NewStyle().Foreground(theme.Muted)
 	queueLen := len(m.queuedMessages)
+	mw := m.mainColumnWidth()
 
 	if queueLen > 0 {
 		badge := lipgloss.NewStyle().
 			Foreground(theme.Secondary).
 			Render(fmt.Sprintf("%d queued", queueLen))
 
-		// Fill the separator with dashes up to the badge.
-		dashWidth := max(m.width-lipgloss.Width(badge)-1, 0)
+		dashWidth := max(mw-lipgloss.Width(badge)-1, 0)
 		dashes := lineStyle.Render(repeatRune('─', dashWidth))
 		return dashes + " " + badge
 	}
 
-	return lineStyle.Render(repeatRune('─', m.width))
+	return lineStyle.Render(repeatRune('─', mw))
 }
 
 // renderInput returns the input region content.
@@ -586,7 +664,7 @@ func (m *AppModel) renderQueuedMessages() string {
 		content := msg + "\n" + badge
 		rendered := renderContentBlock(
 			content,
-			m.width,
+			m.mainColumnWidth(),
 			WithAlign(lipgloss.Left),
 			WithBorderColor(theme.Muted),
 		)
@@ -638,6 +716,16 @@ func (m *AppModel) printToolCall(evt app.ToolCallStartedEvent) tea.Cmd {
 		msg := m.renderer.RenderToolCallMessage(evt.ToolName, evt.ToolArgs, time.Now())
 		rendered = msg.Content
 	}
+	if isSubagentRunTool(evt.ToolName) {
+		theme := GetTheme()
+		box := renderContentBlock(
+			"Subagent\n\n"+rendered,
+			m.mainColumnWidth(),
+			WithAlign(lipgloss.Left),
+			WithBorderColor(theme.Primary),
+		)
+		return tea.Println(box)
+	}
 	return tea.Println(rendered)
 }
 
@@ -651,7 +739,37 @@ func (m *AppModel) printToolResult(evt app.ToolResultEvent) tea.Cmd {
 		msg := m.renderer.RenderToolMessage(evt.ToolName, evt.ToolArgs, evt.Result, evt.IsError)
 		rendered = msg.Content
 	}
+	if isSubagentRunTool(evt.ToolName) {
+		theme := GetTheme()
+		box := renderContentBlock(
+			"Subagent result\n\n"+rendered,
+			m.mainColumnWidth(),
+			WithAlign(lipgloss.Left),
+			WithBorderColor(theme.Primary),
+		)
+		return tea.Println(box)
+	}
 	return tea.Println(rendered)
+}
+
+// printStepFinalize emits a single scrollback line summarizing the finished step.
+func (m *AppModel) printStepFinalize(evt app.StepCompleteEvent) tea.Cmd {
+	fr := ""
+	if evt.Response != nil {
+		fr = string(evt.Response.FinishReason)
+	}
+	u := evt.Usage
+	line := fmt.Sprintf(
+		"Step complete — finish: %s · wall: %s · LLM rounds: %d · tokens in: %d · out: %d",
+		fr,
+		evt.Duration.Round(time.Millisecond),
+		evt.LLMRounds,
+		u.InputTokens,
+		u.OutputTokens,
+	)
+	theme := GetTheme()
+	styled := lipgloss.NewStyle().Foreground(theme.Muted).Render(line)
+	return tea.Println(styled)
 }
 
 // printErrorResponse renders an error message and emits it above the BT region.
@@ -827,13 +945,17 @@ func (m *AppModel) distributeHeight() {
 	const linesPerQueuedMsg = 5
 	queuedLines := len(m.queuedMessages) * linesPerQueuedMsg
 
-	// Reserve space for the sticky usage line when the tracker has data.
 	usageLines := 0
 	if m.usageTracker != nil && m.usageTracker.GetSessionStats().RequestCount > 0 {
 		usageLines = 1
 	}
 
-	streamHeight := max(m.height-usageLines-separatorLines-queuedLines-inputLines, 0)
+	todoLines := 0
+	if len(m.todoItems) > 0 {
+		todoLines = 4 + min(len(m.todoItems), maxTodoPanelLines)
+	}
+
+	streamHeight := max(m.height-usageLines-separatorLines-queuedLines-inputLines-todoLines, 0)
 
 	if m.stream != nil {
 		m.stream.SetHeight(streamHeight)

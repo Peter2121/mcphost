@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcphost/internal/config"
+	"github.com/mark3labs/mcphost/internal/subagentstats"
 )
 
 type stubLanguageModel struct {
@@ -94,10 +95,10 @@ func TestSubAgentRunReturnsStatusOnlyByDefault(t *testing.T) {
 				"subagent-default": {Type: "builtin", Name: "subagent"},
 			},
 		},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			capturedConfig = cfg
 			capturedPrompt = prompt
-			return "Detailed child response", nil
+			return "Detailed child response", nil, nil
 		},
 	}
 
@@ -157,9 +158,9 @@ func TestSubAgentRunCanReturnRequestedOutput(t *testing.T) {
 		modelString: "stub/stub-model",
 		defaults:    subAgentConfig{MaxSteps: defaultSubAgentMaxSteps},
 		hostConfig:  &config.Config{Model: "stub/stub-model"},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			capturedPrompt = prompt
-			return "{\"status\":\"ok\"}", nil
+			return "{\"status\":\"ok\"}", nil, nil
 		},
 	}
 
@@ -205,8 +206,8 @@ func TestSubAgentRunLogsTaskLifecycle(t *testing.T) {
 		logf: func(format string, args ...any) {
 			logs = append(logs, fmt.Sprintf(format, args...))
 		},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
-			return "ok", nil
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
+			return "ok", nil, nil
 		},
 	}
 
@@ -252,8 +253,8 @@ func TestSubAgentRunLogsTaskFailure(t *testing.T) {
 		logf: func(format string, args ...any) {
 			logs = append(logs, fmt.Sprintf(format, args...))
 		},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
-			return "", fmt.Errorf("child exited early")
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
+			return "", nil, fmt.Errorf("child exited early")
 		},
 	}
 
@@ -308,9 +309,9 @@ func TestSubAgentRunLoadsPromptDirectory(t *testing.T) {
 			MaxSteps:     defaultSubAgentMaxSteps,
 		},
 		hostConfig: &config.Config{Model: "stub/stub-model"},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			capturedConfig = cfg
-			return "ok", nil
+			return "ok", nil, nil
 		},
 	}
 
@@ -370,9 +371,9 @@ func TestSubAgentRunResolvesRelativePromptFileWithinPromptPath(t *testing.T) {
 			MaxSteps:   defaultSubAgentMaxSteps,
 		},
 		hostConfig: &config.Config{Model: "stub/stub-model"},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			capturedConfig = cfg
-			return "ok", nil
+			return "ok", nil, nil
 		},
 	}
 
@@ -441,9 +442,9 @@ Use only the configured todo server.`
 				"subagent-default": {Type: "builtin", Name: "subagent"},
 			},
 		},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			capturedConfig = cfg
-			return "ok", nil
+			return "ok", nil, nil
 		},
 	}
 
@@ -524,9 +525,9 @@ mcpServers:
 				"fs": {Type: "builtin", Name: "fs"},
 			},
 		},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			capturedConfig = cfg
-			return "ok", nil
+			return "ok", nil, nil
 		},
 	}
 
@@ -567,9 +568,9 @@ func TestSubAgentRunReturnsFailureWithoutLeakingDetailsByDefault(t *testing.T) {
 		modelString: "stub/stub-model",
 		defaults:    subAgentConfig{MaxSteps: defaultSubAgentMaxSteps},
 		hostConfig:  &config.Config{Model: "stub/stub-model"},
-		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+		runner: func(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 			t.Fatal("runner should not be called when prompt file loading fails")
-			return "", nil
+			return "", nil, nil
 		},
 	}
 

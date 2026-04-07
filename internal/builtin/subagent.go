@@ -15,6 +15,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/mark3labs/mcphost/internal/config"
+	"github.com/mark3labs/mcphost/internal/subagentstats"
 )
 
 const defaultSubAgentMaxSteps = 10
@@ -34,7 +35,7 @@ type subAgentServer struct {
 	logf        subAgentLogFunc
 }
 
-type subAgentRunner func(ctx context.Context, cfg *config.Config, prompt string) (string, error)
+type subAgentRunner func(ctx context.Context, cfg *config.Config, prompt string) (stdout string, stats *subagentstats.Payload, err error)
 type subAgentLogFunc func(format string, args ...any)
 
 // NewSubAgentServer creates a builtin MCP server that can run nested mcphost agents
@@ -130,7 +131,7 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 	}
 
 	s.logTask("starting", task, nil)
-	responseText, err := s.runner(ctx, childConfig, buildSubAgentPrompt(task, contextText, outputInstructions))
+	responseText, subStats, err := s.runner(ctx, childConfig, buildSubAgentPrompt(task, contextText, outputInstructions))
 	if err != nil {
 		s.logTask("failed", task, err)
 		return s.failureResult(fmt.Errorf("sub-agent execution failed: %w", err), includeResponse), nil
@@ -138,10 +139,10 @@ func (s *subAgentServer) executeRun(ctx context.Context, request mcp.CallToolReq
 	s.logTask("completed", task, nil)
 
 	if includeResponse {
-		return withSubAgentMeta(mcp.NewToolResultText(responseText), "success", responseText), nil
+		return withSubAgentMeta(mcp.NewToolResultText(responseText), "success", responseText, subStats), nil
 	}
 
-	return withSubAgentMeta(mcp.NewToolResultText("success"), "success", responseText), nil
+	return withSubAgentMeta(mcp.NewToolResultText("success"), "success", responseText, subStats), nil
 }
 
 func (s *subAgentServer) buildSystemPrompt(promptPath string, promptFile string, systemPromptAppend string) (string, *config.Config, error) {
@@ -209,15 +210,19 @@ func (s *subAgentServer) failureResult(err error, includeResponse bool) *mcp.Cal
 		message = fmt.Sprintf("failure: %v", err)
 	}
 
-	return withSubAgentMeta(mcp.NewToolResultError(message), "failure", err.Error())
+	return withSubAgentMeta(mcp.NewToolResultError(message), "failure", err.Error(), nil)
 }
 
-func withSubAgentMeta(result *mcp.CallToolResult, status string, detail string) *mcp.CallToolResult {
+func withSubAgentMeta(result *mcp.CallToolResult, status string, detail string, usage *subagentstats.Payload) *mcp.CallToolResult {
+	fields := map[string]any{
+		"status": status,
+		"detail": detail,
+	}
+	if usage != nil {
+		fields["subagent_usage"] = usage
+	}
 	result.Meta = &mcp.Meta{
-		AdditionalFields: map[string]any{
-			"status": status,
-			"detail": detail,
-		},
+		AdditionalFields: fields,
 	}
 	return result
 }
@@ -618,10 +623,10 @@ func summarizeSubAgentTask(task string) string {
 	return collapsed[:maxLen-3] + "..."
 }
 
-func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) (string, error) {
+func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) (string, *subagentstats.Payload, error) {
 	configFile, err := os.CreateTemp("", "mcphost-subagent-*.json")
 	if err != nil {
-		return "", fmt.Errorf("failed to create temporary config: %w", err)
+		return "", nil, fmt.Errorf("failed to create temporary config: %w", err)
 	}
 	configPath := configFile.Name()
 	defer func() {
@@ -631,15 +636,15 @@ func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) 
 
 	encodedConfig, err := json.Marshal(cfg)
 	if err != nil {
-		return "", fmt.Errorf("failed to encode sub-agent config: %w", err)
+		return "", nil, fmt.Errorf("failed to encode sub-agent config: %w", err)
 	}
 	if _, err := configFile.Write(encodedConfig); err != nil {
-		return "", fmt.Errorf("failed to write sub-agent config: %w", err)
+		return "", nil, fmt.Errorf("failed to write sub-agent config: %w", err)
 	}
 
 	executablePath, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("failed to locate mcphost executable: %w", err)
+		return "", nil, fmt.Errorf("failed to locate mcphost executable: %w", err)
 	}
 
 	var stdout bytes.Buffer
@@ -649,7 +654,7 @@ func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) 
 	cmd.Stdin = bytes.NewReader(nil)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), subagentstats.EmitEnv+"=1")
 
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())
@@ -659,10 +664,11 @@ func runSubAgentProcess(ctx context.Context, cfg *config.Config, prompt string) 
 		if detail == "" {
 			detail = err.Error()
 		}
-		return "", fmt.Errorf("%s", detail)
+		return "", nil, fmt.Errorf("%s", detail)
 	}
 
-	return strings.TrimSpace(stdout.String()), nil
+	stats := subagentstats.ParseFromStderr(stderr.String())
+	return strings.TrimSpace(stdout.String()), stats, nil
 }
 
 const subAgentDescription = `Runs an isolated nested MCPHost agent with a fresh prompt context.

@@ -458,8 +458,14 @@ func TestWindowResize_propagatesToStream(t *testing.T) {
 	if stream.lastMsg == nil {
 		t.Fatal("expected stream component to receive WindowSizeMsg")
 	}
-	if _, ok := stream.lastMsg.(tea.WindowSizeMsg); !ok {
+	wsz, ok := stream.lastMsg.(tea.WindowSizeMsg)
+	if !ok {
 		t.Fatalf("expected stream.lastMsg to be WindowSizeMsg, got %T", stream.lastMsg)
+	}
+	// Main column is narrowed when the status rail is visible (width >= 100).
+	wantW := 100 - statusRailWidth - 1
+	if wsz.Width != wantW {
+		t.Fatalf("expected stream width %d (main column), got %d", wantW, wsz.Width)
 	}
 }
 
@@ -502,17 +508,17 @@ func TestStepComplete_flushesStreamContent(t *testing.T) {
 	}
 }
 
-// TestStepComplete_noStreamContent_noCmd verifies that StepCompleteEvent with
-// no accumulated stream content produces a nil cmd (nothing to flush).
-func TestStepComplete_noStreamContent_noCmd(t *testing.T) {
+// TestStepComplete_noStreamContent_finalizeCmd verifies that StepCompleteEvent with
+// no accumulated stream content still emits the finalize summary via tea.Println.
+func TestStepComplete_noStreamContent_finalizeCmd(t *testing.T) {
 	ctrl := &stubAppController{}
 	m, _, _ := newTestAppModel(ctrl)
 	m.state = stateWorking
 
 	_, cmd := m.Update(app.StepCompleteEvent{Response: nil})
 
-	if cmd != nil {
-		t.Fatal("expected nil cmd on StepCompleteEvent with no stream content")
+	if cmd == nil {
+		t.Fatal("expected non-nil cmd (finalize line) on StepCompleteEvent")
 	}
 }
 

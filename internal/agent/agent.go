@@ -9,6 +9,7 @@ import (
 
 	"charm.land/fantasy"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcphost/internal/config"
 	"github.com/mark3labs/mcphost/internal/models"
 	"github.com/mark3labs/mcphost/internal/skills"
@@ -32,7 +33,12 @@ type ToolCallHandler func(toolName, toolArgs string)
 type ToolExecutionHandler func(toolName string, isStarting bool)
 
 // ToolResultHandler is a function type for handling tool results.
-type ToolResultHandler func(toolName, toolArgs, result string, isError bool)
+// resultMeta holds MCP CallToolResult _meta additional fields when present (e.g. subagent_usage).
+type ToolResultHandler func(toolName, toolArgs, result string, isError bool, resultMeta map[string]any)
+
+// LLMStepCompleteHandler is invoked after each model step in the streaming agent loop
+// (once per LLM round). Optional; may be nil.
+type LLMStepCompleteHandler func(step fantasy.StepResult)
 
 // ResponseHandler is a function type for handling LLM responses.
 type ResponseHandler func(content string)
@@ -66,6 +72,8 @@ type GenerateWithLoopResult struct {
 	ConversationMessages []fantasy.Message
 	// TotalUsage contains aggregate token usage across all steps
 	TotalUsage fantasy.Usage
+	// StepCount is the number of LLM rounds (len(AgentResult.Steps)).
+	StepCount int
 }
 
 // NewAgent creates a new Agent with MCP tool integration and streaming support.
@@ -151,7 +159,7 @@ func (a *Agent) GenerateWithLoop(ctx context.Context, messages []fantasy.Message
 	onResponse ResponseHandler, onToolCallContent ToolCallContentHandler,
 ) (*GenerateWithLoopResult, error) {
 	return a.GenerateWithLoopAndStreaming(ctx, messages, onToolCall, onToolExecution, onToolResult,
-		onResponse, onToolCallContent, nil)
+		onResponse, onToolCallContent, nil, nil)
 }
 
 // GenerateWithLoopAndStreaming processes messages using the fantasy agent with streaming and callbacks.
@@ -161,6 +169,7 @@ func (a *Agent) GenerateWithLoopAndStreaming(ctx context.Context, messages []fan
 	onToolCall ToolCallHandler, onToolExecution ToolExecutionHandler, onToolResult ToolResultHandler,
 	onResponse ResponseHandler, onToolCallContent ToolCallContentHandler,
 	onStreamingResponse StreamingResponseHandler,
+	onLLMStepComplete LLMStepCompleteHandler,
 ) (*GenerateWithLoopResult, error) {
 
 	// Fantasy requires the current user input as Prompt, with prior messages as history.
@@ -176,7 +185,7 @@ func (a *Agent) GenerateWithLoopAndStreaming(ctx context.Context, messages []fan
 	// Stream is required to observe tool execution in real time. The non-streaming
 	// Generate path is reserved for the simple case with no callbacks at all.
 	hasCallbacks := onToolCall != nil || onToolExecution != nil || onToolResult != nil ||
-		onToolCallContent != nil || onStreamingResponse != nil
+		onToolCallContent != nil || onStreamingResponse != nil || onLLMStepComplete != nil
 
 	if a.streamingEnabled || hasCallbacks {
 		// Use fantasy's streaming agent
@@ -227,9 +236,8 @@ func (a *Agent) GenerateWithLoopAndStreaming(ctx context.Context, messages []fan
 				}
 
 				if onToolResult != nil {
-					// Extract result text and error status
-					resultText, isError := extractToolResultText(tr)
-					onToolResult(tr.ToolName, currentToolArgs, resultText, isError)
+					resultText, isError, resultMeta := extractToolResult(tr)
+					onToolResult(tr.ToolName, currentToolArgs, resultText, isError, resultMeta)
 				}
 
 				return nil
@@ -245,6 +253,9 @@ func (a *Agent) GenerateWithLoopAndStreaming(ctx context.Context, messages []fan
 				toolCalls := step.Content.ToolCalls()
 				if text != "" && len(toolCalls) > 0 && onToolCallContent != nil {
 					onToolCallContent(text)
+				}
+				if onLLMStepComplete != nil {
+					onLLMStepComplete(step)
 				}
 				return nil
 			},
@@ -334,36 +345,46 @@ func convertAgentResult(result *fantasy.AgentResult, originalMessages []fantasy.
 		FinalResponse:        &result.Response,
 		ConversationMessages: allMessages,
 		TotalUsage:           result.TotalUsage,
+		StepCount:            len(result.Steps),
 	}
 }
 
-// extractToolResultText extracts the text and error status from a fantasy ToolResultContent.
-// It unwraps the Fantasy type layer and parses the MCP content structure to
-// return human-readable text rather than raw JSON.
-func extractToolResultText(tr fantasy.ToolResultContent) (string, bool) {
+// extractToolResult extracts display text, error flag, and optional MCP _meta fields.
+func extractToolResult(tr fantasy.ToolResultContent) (string, bool, map[string]any) {
 	if tr.Result == nil {
-		return "", false
+		return "", false, nil
 	}
 
-	// Check if this is an error result by examining the type.
 	if errResult, ok := tr.Result.(fantasy.ToolResultOutputContentError); ok {
-		return errResult.Error.Error(), true
+		return errResult.Error.Error(), true, nil
 	}
 
-	// Get text directly from the Fantasy result type — avoids JSON round-trip.
 	if textResult, ok := tr.Result.(fantasy.ToolResultOutputContentText); ok {
-		// The text typically contains a JSON-encoded MCP CallToolResult
-		// (e.g. {"content":[{"type":"text","text":"..."}]}). Extract the
-		// human-readable text from that structure.
-		return extractMCPContentText(textResult.Text), false
+		raw := textResult.Text
+		return extractMCPContentText(raw), false, metaFromMCPResultJSON(raw)
 	}
 
-	// Fallback: marshal to JSON for display.
 	resultBytes, err := json.Marshal(tr.Result)
 	if err != nil {
-		return fmt.Sprintf("%v", tr.Result), false
+		return fmt.Sprintf("%v", tr.Result), false, nil
 	}
-	return string(resultBytes), false
+	s := string(resultBytes)
+	return s, false, metaFromMCPResultJSON(s)
+}
+
+func metaFromMCPResultJSON(raw string) map[string]any {
+	var ctr mcp.CallToolResult
+	if err := json.Unmarshal([]byte(raw), &ctr); err != nil {
+		return nil
+	}
+	if ctr.Meta == nil || len(ctr.Meta.AdditionalFields) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(ctr.Meta.AdditionalFields))
+	for k, v := range ctr.Meta.AdditionalFields {
+		out[k] = v
+	}
+	return out
 }
 
 // extractMCPContentText attempts to parse an MCP tool result JSON string
