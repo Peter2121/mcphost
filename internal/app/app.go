@@ -200,7 +200,9 @@ func (a *App) RunOnce(ctx context.Context, prompt string) error {
 	if responseText != "" {
 		fmt.Println(responseText)
 	}
-	return nil
+	// Surface a truncated final response as an error (non-zero exit code)
+	// instead of finishing silently.
+	return agent.TruncationError(result)
 }
 
 // RunOnceWithDisplay executes a single agent step synchronously, sending
@@ -240,7 +242,9 @@ func (a *App) RunOnceWithDisplay(ctx context.Context, prompt string, eventFn fun
 		})
 	}
 
-	return nil
+	// Surface a truncated final response as an error (non-zero exit code)
+	// instead of finishing silently.
+	return agent.TruncationError(result)
 }
 
 // --------------------------------------------------------------------------
@@ -347,6 +351,12 @@ func (a *App) runPrompt(prompt string) {
 		Duration:  time.Since(stepStart),
 		LLMRounds: result.StepCount,
 	})
+
+	// The conversation is kept, but tell the user the last response was cut
+	// off by the output token limit instead of finishing silently.
+	if truncErr := agent.TruncationError(result); truncErr != nil {
+		a.sendEvent(StepErrorEvent{Err: truncErr})
+	}
 }
 
 // --------------------------------------------------------------------------

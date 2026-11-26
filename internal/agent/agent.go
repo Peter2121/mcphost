@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -121,6 +122,10 @@ func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
 		agentOpts = append(agentOpts, fantasy.WithTools(allTools...))
 	}
 
+	// Forward generation parameters to fantasy so they are honored by every
+	// provider (previously only the Ollama path used them).
+	agentOpts = append(agentOpts, generationOptions(agentConfig.ModelConfig)...)
+
 	// Set max steps as stop condition
 	if agentConfig.MaxSteps > 0 {
 		agentOpts = append(agentOpts, fantasy.WithStopConditions(
@@ -151,6 +156,47 @@ func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
 		providerType:     providerType,
 		streamingEnabled: agentConfig.StreamingEnabled,
 	}, nil
+}
+
+// ErrOutputTruncated is returned (wrapped) when the model's last response was cut
+// off because it reached the maximum output token limit. The conversation up to
+// that point is still kept; only the truncated response is incomplete.
+var ErrOutputTruncated = errors.New("model output truncated: maximum output tokens reached (finish reason \"length\"); increase --max-tokens")
+
+// TruncationError returns a wrapped ErrOutputTruncated when the final response of
+// result stopped because of the output token limit, or nil otherwise.
+func TruncationError(result *GenerateWithLoopResult) error {
+	if result == nil || result.FinalResponse == nil {
+		return nil
+	}
+	if result.FinalResponse.FinishReason == fantasy.FinishReasonLength {
+		return fmt.Errorf("%w (output tokens in last round: %d)",
+			ErrOutputTruncated, result.FinalResponse.Usage.OutputTokens)
+	}
+	return nil
+}
+
+// generationOptions converts the provider config's generation parameters into
+// fantasy agent options. Nil/zero values are skipped so the provider (or the
+// server, e.g. llama.cpp) keeps its own defaults.
+func generationOptions(cfg *models.ProviderConfig) []fantasy.AgentOption {
+	if cfg == nil {
+		return nil
+	}
+	var opts []fantasy.AgentOption
+	if cfg.MaxTokens > 0 {
+		opts = append(opts, fantasy.WithMaxOutputTokens(int64(cfg.MaxTokens)))
+	}
+	if cfg.Temperature != nil {
+		opts = append(opts, fantasy.WithTemperature(float64(*cfg.Temperature)))
+	}
+	if cfg.TopP != nil {
+		opts = append(opts, fantasy.WithTopP(float64(*cfg.TopP)))
+	}
+	if cfg.TopK != nil {
+		opts = append(opts, fantasy.WithTopK(int64(*cfg.TopK)))
+	}
+	return opts
 }
 
 // GenerateWithLoop processes messages with a custom loop that displays tool calls in real-time.

@@ -27,9 +27,25 @@ func BuildProviderConfig() (*models.ProviderConfig, string, error) {
 		return nil, "", fmt.Errorf("failed to load system prompt: %w", err)
 	}
 
-	temperature := float32(viper.GetFloat64("temperature"))
-	topP := float32(viper.GetFloat64("top-p"))
-	topK := int32(viper.GetInt("top-k"))
+	// Sampling parameters are only forwarded when explicitly configured (flag,
+	// MCPHOST_* env var, config file or script frontmatter). viper.IsSet ignores
+	// flag defaults, so a nil value lets the provider/server keep its own
+	// defaults (e.g. llama.cpp sampling settings, or Anthropic models that
+	// reject temperature and top_p together).
+	var temperature, topP *float32
+	var topK *int32
+	if viper.IsSet("temperature") {
+		v := float32(viper.GetFloat64("temperature"))
+		temperature = &v
+	}
+	if viper.IsSet("top-p") {
+		v := float32(viper.GetFloat64("top-p"))
+		topP = &v
+	}
+	if viper.IsSet("top-k") {
+		v := int32(viper.GetInt("top-k"))
+		topK = &v
+	}
 	numGPU := int32(viper.GetInt("num-gpu-layers"))
 	mainGPU := int32(viper.GetInt("main-gpu"))
 
@@ -39,9 +55,9 @@ func BuildProviderConfig() (*models.ProviderConfig, string, error) {
 		ProviderAPIKey: viper.GetString("provider-api-key"),
 		ProviderURL:    viper.GetString("provider-url"),
 		MaxTokens:      viper.GetInt("max-tokens"),
-		Temperature:    &temperature,
-		TopP:           &topP,
-		TopK:           &topK,
+		Temperature:    temperature,
+		TopP:           topP,
+		TopK:           topK,
 		StopSequences:  viper.GetStringSlice("stop-sequences"),
 		NumGPU:         &numGPU,
 		MainGPU:        &mainGPU,
