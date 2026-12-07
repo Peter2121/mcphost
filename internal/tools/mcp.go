@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -81,7 +82,12 @@ func (m *MCPToolManager) LoadTools(ctx context.Context, config *config.Config) e
 
 	var loadErrors []string
 
-	for serverName, serverConfig := range config.MCPServers {
+	// Load servers in name order so the tool list (and therefore the prompt
+	// prefix sent to the model) is identical across runs. Map iteration order
+	// is random, which defeats prompt-prefix caching in llama.cpp and similar
+	// servers, especially for sub-agents started as separate processes.
+	for _, serverName := range slices.Sorted(maps.Keys(config.MCPServers)) {
+		serverConfig := config.MCPServers[serverName]
 		if err := m.loadServerTools(ctx, serverName, serverConfig); err != nil {
 			loadErrors = append(loadErrors, fmt.Sprintf("server %s: %v", serverName, err))
 			fmt.Printf("Warning: Failed to load MCP server '%s': %v\n", serverName, err)
