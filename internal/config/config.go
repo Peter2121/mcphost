@@ -50,14 +50,17 @@ func (s *MCPServerConfig) UnmarshalJSON(data []byte) error {
 
 	// Also try legacy format
 	type legacyFormat struct {
-		Transport     string         `json:"transport,omitempty"`
-		Command       string         `json:"command,omitempty"`
-		Args          []string       `json:"args,omitempty"`
-		Env           map[string]any `json:"env,omitempty"`
-		URL           string         `json:"url,omitempty"`
-		Headers       []string       `json:"headers,omitempty"`
-		AllowedTools  []string       `json:"allowedTools,omitempty" yaml:"allowedTools,omitempty"`
-		ExcludedTools []string       `json:"excludedTools,omitempty" yaml:"excludedTools,omitempty"`
+		Transport string `json:"transport,omitempty"`
+		// Command is a string in hand-written legacy configs, but becomes a
+		// []string once the config has been loaded and re-marshalled (e.g. the
+		// sub-agent config clone), so both shapes must be accepted.
+		Command       json.RawMessage `json:"command,omitempty"`
+		Args          []string        `json:"args,omitempty"`
+		Env           map[string]any  `json:"env,omitempty"`
+		URL           string          `json:"url,omitempty"`
+		Headers       []string        `json:"headers,omitempty"`
+		AllowedTools  []string        `json:"allowedTools,omitempty" yaml:"allowedTools,omitempty"`
+		ExcludedTools []string        `json:"excludedTools,omitempty" yaml:"excludedTools,omitempty"`
 	}
 
 	// Try new format first
@@ -81,10 +84,21 @@ func (s *MCPServerConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	legacyCommand, err := parseLegacyCommand(legacyConfig.Command)
+	if err != nil {
+		return err
+	}
+
 	// Convert legacy format to new format
 	s.Transport = legacyConfig.Transport
-	if legacyConfig.Command != "" {
-		s.Command = append([]string{legacyConfig.Command}, legacyConfig.Args...)
+	switch {
+	case len(legacyCommand) == 1:
+		// Executable only: arguments come from "args" (same rule as the
+		// connection pool, which uses Args when Command has no arguments).
+		s.Command = append(legacyCommand, legacyConfig.Args...)
+	case len(legacyCommand) > 1:
+		// Command already carries its arguments; keep it unchanged.
+		s.Command = legacyCommand
 	}
 	s.Args = legacyConfig.Args
 	s.Env = legacyConfig.Env
@@ -95,13 +109,38 @@ func (s *MCPServerConfig) UnmarshalJSON(data []byte) error {
 
 	// Infer type from legacy format for better compatibility
 	// Only set Type when it doesn't change existing transport behavior
-	if legacyConfig.Command != "" {
+	if len(s.Command) > 0 {
 		s.Type = "local" // This maps to "stdio" which matches legacy behavior
 	}
 	// Don't set Type for URL-only configs to preserve legacy "sse" behavior
 	// The URL will be handled by the legacy fallback logic in GetTransportType()
 
 	return nil
+}
+
+// parseLegacyCommand decodes a legacy "command" value given either as a string
+// or as an array of strings. Empty values yield a nil slice.
+func parseLegacyCommand(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if single == "" {
+			return nil, nil
+		}
+		return []string{single}, nil
+	}
+
+	var list []string
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("invalid \"command\": must be a string or an array of strings: %w", err)
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	return list, nil
 }
 
 // AdaptiveColor represents a color that adapts to light and dark themes.
