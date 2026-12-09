@@ -180,7 +180,16 @@ type AppModel struct {
 
 	// initialPrompt is copied from options for Init() auto-submit (empty after first use).
 	initialPrompt string
+
+	// printQueue holds scrollback lines waiting to be printed; printing is true
+	// while a print command is in flight. See printLine.
+	printQueue []string
+	printing   bool
 }
+
+// printDoneMsg is delivered after a queued scrollback print has been handed to
+// the program, so the next queued lines can be printed.
+type printDoneMsg struct{}
 
 // --------------------------------------------------------------------------
 // Child component interfaces (stubs until TAS-15/16/17 implement them)
@@ -368,6 +377,11 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case cancelTimerExpiredMsg:
 		m.canceling = false
 
+	// ── Ordered scrollback printing ──────────────────────────────────────────
+	case printDoneMsg:
+		m.printing = false
+		cmds = append(cmds, m.flushPrintQueue())
+
 	// ── Input submitted ──────────────────────────────────────────────────────
 	case submitMsg:
 		// Handle slash commands locally — they should never reach app.Run().
@@ -434,7 +448,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		line := lipgloss.NewStyle().
 			Foreground(theme.Muted).
 			Render(fmt.Sprintf("  LLM round · in: %d · out: %d · %s", in, out, msg.FinishReason))
-		cmds = append(cmds, tea.Println(line))
+		cmds = append(cmds, m.printLine(line))
 
 	case app.StreamChunkEvent:
 		if m.stream != nil {
@@ -693,6 +707,36 @@ func (m *AppModel) renderQueuedMessages() string {
 // Print helpers — emit content to scrollback via tea.Println
 // --------------------------------------------------------------------------
 
+// printLine queues text for printing above the BT region and returns the
+// command that prints it, or nil when a print is already in flight (the queue
+// is then drained on printDoneMsg).
+//
+// Bubble Tea runs every returned command in its own goroutine (tea.Batch even
+// runs its commands concurrently), so independent tea.Println commands can
+// reach the terminal in any order: a tool call box could appear before the
+// text the model wrote ahead of it, or results could swap. Funnelling all
+// scrollback output through this queue keeps it in event order.
+func (m *AppModel) printLine(text string) tea.Cmd {
+	m.printQueue = append(m.printQueue, text)
+	return m.flushPrintQueue()
+}
+
+// flushPrintQueue prints all queued lines with a single tea.Println, followed
+// by printDoneMsg. tea.Sequence delivers the print message before the done
+// message, so the next flush cannot overtake this one.
+func (m *AppModel) flushPrintQueue() tea.Cmd {
+	if m.printing || len(m.printQueue) == 0 {
+		return nil
+	}
+	text := strings.Join(m.printQueue, "\n")
+	m.printQueue = nil
+	m.printing = true
+	return tea.Sequence(
+		tea.Println(text),
+		func() tea.Msg { return printDoneMsg{} },
+	)
+}
+
 // printUserMessage renders a user message and emits it above the BT region.
 func (m *AppModel) printUserMessage(text string) tea.Cmd {
 	var rendered string
@@ -703,7 +747,7 @@ func (m *AppModel) printUserMessage(text string) tea.Cmd {
 		msg := m.renderer.RenderUserMessage(text, time.Now())
 		rendered = msg.Content
 	}
-	return tea.Println(rendered)
+	return m.printLine(rendered)
 }
 
 // printAssistantMessage renders an assistant message and emits it above the BT region.
@@ -719,7 +763,7 @@ func (m *AppModel) printAssistantMessage(text string) tea.Cmd {
 		msg := m.renderer.RenderAssistantMessage(text, time.Now(), m.modelName)
 		rendered = msg.Content
 	}
-	return tea.Println(rendered)
+	return m.printLine(rendered)
 }
 
 // printToolCall renders a tool call message and emits it above the BT region.
@@ -740,9 +784,9 @@ func (m *AppModel) printToolCall(evt app.ToolCallStartedEvent) tea.Cmd {
 			WithAlign(lipgloss.Left),
 			WithBorderColor(theme.Primary),
 		)
-		return tea.Println(box)
+		return m.printLine(box)
 	}
-	return tea.Println(rendered)
+	return m.printLine(rendered)
 }
 
 // printToolResult renders a tool result message and emits it above the BT region.
@@ -763,9 +807,9 @@ func (m *AppModel) printToolResult(evt app.ToolResultEvent) tea.Cmd {
 			WithAlign(lipgloss.Left),
 			WithBorderColor(theme.Primary),
 		)
-		return tea.Println(box)
+		return m.printLine(box)
 	}
-	return tea.Println(rendered)
+	return m.printLine(rendered)
 }
 
 // printStepFinalize emits a single scrollback line summarizing the finished step.
@@ -785,7 +829,7 @@ func (m *AppModel) printStepFinalize(evt app.StepCompleteEvent) tea.Cmd {
 	)
 	theme := GetTheme()
 	styled := lipgloss.NewStyle().Foreground(theme.Muted).Render(line)
-	return tea.Println(styled)
+	return m.printLine(styled)
 }
 
 // printErrorResponse renders an error message and emits it above the BT region.
@@ -801,7 +845,7 @@ func (m *AppModel) printErrorResponse(evt app.StepErrorEvent) tea.Cmd {
 		msg := m.renderer.RenderErrorMessage(evt.Err.Error(), time.Now())
 		rendered = msg.Content
 	}
-	return tea.Println(rendered)
+	return m.printLine(rendered)
 }
 
 // --------------------------------------------------------------------------
@@ -852,7 +896,7 @@ func (m *AppModel) printSystemMessage(text string) tea.Cmd {
 		msg := m.renderer.RenderSystemMessage(text, time.Now())
 		rendered = msg.Content
 	}
-	return tea.Println(rendered)
+	return m.printLine(rendered)
 }
 
 // printHelpMessage renders the help text listing all available slash commands.
@@ -941,7 +985,7 @@ func (m *AppModel) flushStreamContent() tea.Cmd {
 		return nil
 	}
 	m.stream.Reset()
-	return tea.Println(content)
+	return m.printLine(content)
 }
 
 // distributeHeight recalculates child component heights after a window resize
