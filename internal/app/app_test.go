@@ -93,7 +93,7 @@ func (s *stubAgent) CallCount() int {
 // makeResult builds a minimal GenerateWithLoopResult with response text t.
 func makeResult(t string) *agent.GenerateWithLoopResult {
 	resp := fantasy.Response{
-		Content: fantasy.ResponseContent{fantasy.TextPart{Text: t}},
+		Content: fantasy.ResponseContent{fantasy.TextContent{Text: t}},
 	}
 	return &agent.GenerateWithLoopResult{
 		FinalResponse:        &resp,

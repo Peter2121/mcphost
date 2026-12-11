@@ -165,6 +165,7 @@ func BuildAppOptions(mcpAgent *agent.Agent, mcpConfig *config.Config, modelName 
 		Quiet:            quietFlag,
 		Debug:            viper.GetBool("debug"),
 		CompactMode:      viper.GetBool("compact"),
+		RetryEmpty:       viper.GetInt("retry-empty"),
 	}
 }
 

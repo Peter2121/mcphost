@@ -450,6 +450,14 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Render(fmt.Sprintf("  LLM round · in: %d · out: %d · %s", in, out, msg.FinishReason))
 		cmds = append(cmds, m.printLine(line))
 
+	case app.EmptyResponseRetryEvent:
+		theme := GetTheme()
+		line := lipgloss.NewStyle().
+			Foreground(theme.Warning).
+			Render(fmt.Sprintf("  ! Empty answer (%d output tokens, no text, no tool call) · asking the model to continue (retry %d/%d)",
+				msg.OutputTokens, msg.Attempt, msg.MaxAttempts))
+		cmds = append(cmds, m.printLine(line))
+
 	case app.StreamChunkEvent:
 		if m.stream != nil {
 			_, cmd := m.stream.Update(msg)

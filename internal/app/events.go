@@ -87,6 +87,17 @@ type StepErrorEvent struct {
 	Err error
 }
 
+// EmptyResponseRetryEvent is sent when the model ended its turn with neither
+// text nor a tool call and the step is continued (--retry-empty).
+type EmptyResponseRetryEvent struct {
+	// Attempt is the retry number, starting at 1.
+	Attempt int
+	// MaxAttempts is the configured number of retries.
+	MaxAttempts int
+	// OutputTokens is the output token count of the empty round.
+	OutputTokens int64
+}
+
 // StepCancelledEvent is sent when an agent step is cancelled by the user
 // (e.g. via double-ESC). The TUI should flush any partially streamed content,
 // cut off the agent message where it was, and return to input state without

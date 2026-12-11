@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"charm.land/fantasy"
@@ -63,6 +64,7 @@ type Agent struct {
 	loadingMessage   string
 	providerType     string
 	streamingEnabled bool
+	maxOutputTokens  int
 }
 
 // GenerateWithLoopResult contains the result and conversation history from an agent interaction.
@@ -75,6 +77,9 @@ type GenerateWithLoopResult struct {
 	TotalUsage fantasy.Usage
 	// StepCount is the number of LLM rounds (len(AgentResult.Steps)).
 	StepCount int
+	// MaxOutputTokens is the configured output token limit per round
+	// (--max-tokens), or 0 when none was set. Used by TruncationError.
+	MaxOutputTokens int
 }
 
 // NewAgent creates a new Agent with MCP tool integration and streaming support.
@@ -144,7 +149,13 @@ func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
 		}
 	}
 
+	maxOutputTokens := 0
+	if agentConfig.ModelConfig != nil {
+		maxOutputTokens = agentConfig.ModelConfig.MaxTokens
+	}
+
 	return &Agent{
+		maxOutputTokens:  maxOutputTokens,
 		toolManager:      toolManager,
 		skillManager:     skillManager,
 		fantasyAgent:     fantasyAgent,
@@ -159,21 +170,121 @@ func NewAgent(ctx context.Context, agentConfig *AgentConfig) (*Agent, error) {
 }
 
 // ErrOutputTruncated is returned (wrapped) when the model's last response was cut
-// off because it reached the maximum output token limit. The conversation up to
-// that point is still kept; only the truncated response is incomplete.
-var ErrOutputTruncated = errors.New("model output truncated: maximum output tokens reached (finish reason \"length\"); increase --max-tokens")
+// off with finish reason "length". The conversation up to that point is still
+// kept; only the truncated response is incomplete. errors.Is matches it for every
+// cause; ErrMaxTokensReached and ErrContextFull tell the causes apart.
+var ErrOutputTruncated = errors.New(`model output truncated (finish reason "length")`)
+
+// ErrMaxTokensReached means the response hit the configured --max-tokens limit.
+var ErrMaxTokensReached = fmt.Errorf("%w: maximum output tokens reached", ErrOutputTruncated)
+
+// ErrContextFull means the response stopped before --max-tokens, which servers
+// such as llama.cpp do when the conversation fills their context window.
+var ErrContextFull = fmt.Errorf("%w: the model server's context window is full", ErrOutputTruncated)
 
 // TruncationError returns a wrapped ErrOutputTruncated when the final response of
-// result stopped because of the output token limit, or nil otherwise.
+// result stopped with finish reason "length", or nil otherwise.
+//
+// Providers report the same finish reason whether the output token limit or the
+// server's context window was reached. The cause is told apart by comparing the
+// output tokens of the last round with the configured limit: below the limit,
+// the context window must have been the constraint, and raising --max-tokens
+// would not help.
 func TruncationError(result *GenerateWithLoopResult) error {
 	if result == nil || result.FinalResponse == nil {
 		return nil
 	}
-	if result.FinalResponse.FinishReason == fantasy.FinishReasonLength {
-		return fmt.Errorf("%w (output tokens in last round: %d)",
-			ErrOutputTruncated, result.FinalResponse.Usage.OutputTokens)
+	if result.FinalResponse.FinishReason != fantasy.FinishReasonLength {
+		return nil
 	}
-	return nil
+
+	out := result.FinalResponse.Usage.OutputTokens
+	limit := int64(result.MaxOutputTokens)
+	switch {
+	case limit > 0 && out >= limit:
+		return fmt.Errorf("%w (%d of --max-tokens %d); increase --max-tokens",
+			ErrMaxTokensReached, out, limit)
+	case limit > 0 && out > 0:
+		return fmt.Errorf("%w (only %d output tokens in the last round, below --max-tokens %d); "+
+			"increase the server's context size (llama.cpp: -c) or reduce what the conversation accumulates "+
+			"(tool results, reasoning)",
+			ErrContextFull, out, limit)
+	default:
+		// Limit or usage unknown: name both possible causes.
+		return fmt.Errorf("%w: either --max-tokens or the model server's context window was reached "+
+			"(output tokens in last round: %d)", ErrOutputTruncated, out)
+	}
+}
+
+// ErrEmptyResponse is returned (wrapped) when the model ended the agent loop with
+// neither answer text nor a tool call. Reasoning models do this when they spend
+// the whole round on hidden reasoning; the task is then usually unfinished.
+var ErrEmptyResponse = errors.New("the model ended its turn without an answer or a tool call")
+
+// EmptyResponseNudge is the user message sent to the model when an empty
+// response is retried (--retry-empty). It also covers the case where the task
+// was in fact finished, so a retry never forces extra work.
+const EmptyResponseNudge = "Your last answer was empty: no text and no tool call. " +
+	"If the task is not finished, continue it now with the next step. " +
+	"If it is finished, answer with a short summary."
+
+// IsEmptyResponse reports whether the final response of result has no answer
+// text (ignoring whitespace) and no tool call. Truncated responses (finish
+// reason "length") are excluded: TruncationError reports them.
+func IsEmptyResponse(result *GenerateWithLoopResult) bool {
+	if result == nil || result.FinalResponse == nil {
+		return false
+	}
+	r := result.FinalResponse
+	if r.FinishReason == fantasy.FinishReasonLength {
+		return false
+	}
+	return strings.TrimSpace(r.Content.Text()) == "" && len(r.Content.ToolCalls()) == 0
+}
+
+// EmptyResponseError returns a wrapped ErrEmptyResponse when IsEmptyResponse
+// is true for result, or nil otherwise.
+func EmptyResponseError(result *GenerateWithLoopResult) error {
+	if !IsEmptyResponse(result) {
+		return nil
+	}
+	return fmt.Errorf("%w (%d output tokens in the last round, reasoning only); the task is probably unfinished. "+
+		"Use --retry-empty N to let mcphost ask the model to continue, "+
+		"or limit the reasoning on the model server (llama.cpp: --reasoning-budget)",
+		ErrEmptyResponse, result.FinalResponse.Usage.OutputTokens)
+}
+
+// ResultError returns the error describing an unusable final response of
+// result (truncated or empty), or nil when the response is fine.
+func ResultError(result *GenerateWithLoopResult) error {
+	if err := TruncationError(result); err != nil {
+		return err
+	}
+	return EmptyResponseError(result)
+}
+
+// TrimEmptyAssistantTail returns msgs without its trailing assistant messages
+// that carry neither text nor a tool call (for example reasoning only). Such
+// messages must not be sent back to the model before a retry. The returned
+// slice never shares spare capacity with msgs, so appending to it is safe.
+func TrimEmptyAssistantTail(msgs []fantasy.Message) []fantasy.Message {
+	end := len(msgs)
+	for end > 0 && msgs[end-1].Role == fantasy.MessageRoleAssistant && !hasAnswerOrToolCall(msgs[end-1]) {
+		end--
+	}
+	return slices.Clip(msgs[:end])
+}
+
+func hasAnswerOrToolCall(msg fantasy.Message) bool {
+	for _, part := range msg.Content {
+		if tp, ok := fantasy.AsMessagePart[fantasy.TextPart](part); ok && strings.TrimSpace(tp.Text) != "" {
+			return true
+		}
+		if _, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // generationOptions converts the provider config's generation parameters into
@@ -316,7 +427,7 @@ func (a *Agent) GenerateWithLoopAndStreaming(ctx context.Context, messages []fan
 			onResponse(result.Response.Content.Text())
 		}
 
-		return convertAgentResult(result, messages), nil
+		return a.newLoopResult(result, messages), nil
 	}
 
 	// Non-streaming path with no callbacks — use the simpler Generate call.
@@ -335,7 +446,7 @@ func (a *Agent) GenerateWithLoopAndStreaming(ctx context.Context, messages []fan
 
 	_ = currentToolName // satisfy compiler for non-streaming path
 
-	return convertAgentResult(result, messages), nil
+	return a.newLoopResult(result, messages), nil
 }
 
 // splitPromptAndHistory extracts the last user message as the prompt string,
@@ -375,6 +486,14 @@ func splitPromptAndHistory(messages []fantasy.Message) (string, []fantasy.Messag
 	}
 
 	return "", messages
+}
+
+// newLoopResult converts a fantasy AgentResult and records the agent's output
+// token limit, which TruncationError needs to name the cause of a truncation.
+func (a *Agent) newLoopResult(result *fantasy.AgentResult, originalMessages []fantasy.Message) *GenerateWithLoopResult {
+	r := convertAgentResult(result, originalMessages)
+	r.MaxOutputTokens = a.maxOutputTokens
+	return r
 }
 
 // convertAgentResult converts a fantasy AgentResult to our GenerateWithLoopResult.

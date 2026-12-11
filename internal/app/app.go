@@ -200,9 +200,9 @@ func (a *App) RunOnce(ctx context.Context, prompt string) error {
 	if responseText != "" {
 		fmt.Println(responseText)
 	}
-	// Surface a truncated final response as an error (non-zero exit code)
+	// Surface a truncated or empty final response as an error (non-zero exit code)
 	// instead of finishing silently.
-	return agent.TruncationError(result)
+	return agent.ResultError(result)
 }
 
 // RunOnceWithDisplay executes a single agent step synchronously, sending
@@ -242,9 +242,9 @@ func (a *App) RunOnceWithDisplay(ctx context.Context, prompt string, eventFn fun
 		})
 	}
 
-	// Surface a truncated final response as an error (non-zero exit code)
+	// Surface a truncated or empty final response as an error (non-zero exit code)
 	// instead of finishing silently.
-	return agent.TruncationError(result)
+	return agent.ResultError(result)
 }
 
 // --------------------------------------------------------------------------
@@ -353,8 +353,8 @@ func (a *App) runPrompt(prompt string) {
 	})
 
 	// The conversation is kept, but tell the user the last response was cut
-	// off by the output token limit instead of finishing silently.
-	if truncErr := agent.TruncationError(result); truncErr != nil {
+	// off or empty instead of finishing silently.
+	if truncErr := agent.ResultError(result); truncErr != nil {
 		a.sendEvent(StepErrorEvent{Err: truncErr})
 	}
 }
@@ -386,7 +386,57 @@ func (a *App) executeStep(ctx context.Context, prompt string, eventFn func(tea.M
 	// Signal spinner start.
 	sendFn(SpinnerEvent{Show: true})
 
-	result, err := a.opts.Agent.GenerateWithLoopAndStreaming(ctx, msgs,
+	result, err := a.runAgent(ctx, msgs, sendFn)
+	if err != nil {
+		return nil, err
+	}
+
+	// The model may end its turn with neither text nor a tool call (reasoning
+	// models spending the round on hidden reasoning). Continue the step with a
+	// nudge, up to RetryEmpty times. Usage and round counts cover all attempts.
+	steps, usage := result.StepCount, result.TotalUsage
+	for attempt := 1; attempt <= a.opts.RetryEmpty && agent.IsEmptyResponse(result); attempt++ {
+		sendFn(EmptyResponseRetryEvent{
+			Attempt:      attempt,
+			MaxAttempts:  a.opts.RetryEmpty,
+			OutputTokens: result.FinalResponse.Usage.OutputTokens,
+		})
+		msgs = append(agent.TrimEmptyAssistantTail(result.ConversationMessages),
+			fantasy.NewUserMessage(agent.EmptyResponseNudge))
+		a.store.Replace(msgs)
+
+		result, err = a.runAgent(ctx, msgs, sendFn)
+		if err != nil {
+			return nil, err
+		}
+		steps += result.StepCount
+		usage = addUsage(usage, result.TotalUsage)
+	}
+	result.StepCount, result.TotalUsage = steps, usage
+
+	// Replace the store with the full updated conversation returned by the agent
+	// (includes tool call/result messages added during the step).
+	a.store.Replace(result.ConversationMessages)
+
+	return result, nil
+}
+
+// addUsage returns the sum of two usage records.
+func addUsage(a, b fantasy.Usage) fantasy.Usage {
+	return fantasy.Usage{
+		InputTokens:         a.InputTokens + b.InputTokens,
+		OutputTokens:        a.OutputTokens + b.OutputTokens,
+		TotalTokens:         a.TotalTokens + b.TotalTokens,
+		ReasoningTokens:     a.ReasoningTokens + b.ReasoningTokens,
+		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
+		CacheReadTokens:     a.CacheReadTokens + b.CacheReadTokens,
+	}
+}
+
+// runAgent runs the agent loop once over msgs, forwarding its callbacks to
+// sendFn as display events.
+func (a *App) runAgent(ctx context.Context, msgs []fantasy.Message, sendFn func(tea.Msg)) (*agent.GenerateWithLoopResult, error) {
+	return a.opts.Agent.GenerateWithLoopAndStreaming(ctx, msgs,
 		// onToolCall
 		func(toolName, toolArgs string) {
 			sendFn(ToolCallStartedEvent{ToolName: toolName, ToolArgs: toolArgs})
@@ -425,16 +475,6 @@ func (a *App) executeStep(ctx context.Context, prompt string, eventFn func(tea.M
 			})
 		},
 	)
-
-	if err != nil {
-		return nil, err
-	}
-
-	// Replace the store with the full updated conversation returned by the agent
-	// (includes tool call/result messages added during the step).
-	a.store.Replace(result.ConversationMessages)
-
-	return result, nil
 }
 
 // --------------------------------------------------------------------------

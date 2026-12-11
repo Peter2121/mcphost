@@ -89,4 +89,9 @@ type Options struct {
 	// EstimateAndUpdateUsage as a fallback) using the usage data returned by the
 	// agent. Satisfied by *ui.UsageTracker; wired in cmd/root.go.
 	UsageTracker UsageUpdater
+
+	// RetryEmpty is how many times a step is continued when the model ends it
+	// with neither text nor a tool call (--retry-empty). Each retry sends
+	// agent.EmptyResponseNudge as a user message. 0 disables retries.
+	RetryEmpty int
 }
